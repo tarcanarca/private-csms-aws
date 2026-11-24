@@ -30,10 +30,15 @@ variable "ingress_security_group_ids" {
   default     = []
 }
 variable "region" { type = string }
+variable "log_retention_days" {
+  description = "CloudWatch Logs retention for the service log group. Must be a value CloudWatch accepts (e.g. 7, 14, 30, 90)."
+  type        = number
+  default     = 30
+}
 
 resource "aws_cloudwatch_log_group" "this" {
   name              = "/csms/${var.name}"
-  retention_in_days = 30
+  retention_in_days = var.log_retention_days
 }
 
 resource "aws_security_group" "this" {

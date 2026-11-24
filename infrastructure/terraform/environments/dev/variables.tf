@@ -36,3 +36,8 @@ variable "db_multi_az" {
   type    = bool
   default = false # dev only; production environments must set true
 }
+variable "log_retention_days" {
+  description = "CloudWatch Logs retention in days for service log groups."
+  type        = number
+  default     = 30
+}

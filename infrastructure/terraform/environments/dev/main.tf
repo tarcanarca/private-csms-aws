@@ -90,7 +90,8 @@ module "gateway" {
     REQUIRE_FORWARDED_HTTPS = "true"
     DRAIN_TIMEOUT_MS        = "20000"
   }
-  secrets = { INTERNAL_API_TOKEN = aws_secretsmanager_secret.internal_api_token.arn }
+  log_retention_days         = var.log_retention_days
+  secrets                    = { INTERNAL_API_TOKEN = aws_secretsmanager_secret.internal_api_token.arn }
 }
 
 module "control" {
@@ -104,6 +105,10 @@ module "control" {
   container_port             = 8080
   target_group_arn           = module.internal_alb.target_group_arn
   ingress_security_group_ids = [module.internal_alb.security_group_id]
+  log_retention_days         = var.log_retention_days
+  environment = {
+    LOG_LEVEL = "debug"
+  }
   secrets = {
     INTERNAL_API_TOKEN = aws_secretsmanager_secret.internal_api_token.arn
     OPERATOR_API_TOKEN = aws_secretsmanager_secret.operator_api_token.arn
