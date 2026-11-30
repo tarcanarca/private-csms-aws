@@ -64,7 +64,8 @@ The following existing `dev` resources do not follow the pattern. They are liste
 | CloudWatch log groups | `/csms/ocpp-gateway`, `/csms/charging-control` | `modules/ecs-service` | Environment token missing |
 | Task security groups, execution roles, task roles | name prefix `ocpp-gateway-...`, `charging-control-...` | `modules/ecs-service` | Environment token missing |
 | ECR repositories | `ocpp-gateway`, `charging-control` | `environments/dev/main.tf` | Environment token missing. The repositories are not environment-specific. |
-| Secrets Manager secrets | `csms-dev/internal-api-token`, `csms-dev/operator-api-token`, `csms-dev/database-url` | `environments/dev/main.tf` | `/csms/<env>/<service>/<name>`: leading slash and `<service>` segment missing |
+| Secrets Manager secrets | `csms-dev/internal-api-token`, `csms-dev/operator-api-token` | `environments/dev/main.tf` | `/csms/<env>/<service>/<name>`: leading slash and `<service>` segment missing |
+| Secrets Manager secret for the Charging Control database URL | `csms-db/database-url` | `modules/database` | `/csms/<env>/<service>/<name>`: environment token missing, so `prod` would collide with `dev`. Its value is written by Terraform from the RDS master secret, so the URL and password are in Terraform state, contrary to section 4. |
 | Terraform state | Local state, no key | `environments/dev/versions.tf` | `csms/<env>/terraform.tfstate` |
 
 Resources that already use the `csms-dev` prefix: the ECS cluster (`csms-dev`), the public and internal ALBs (`csms-dev-public`, `csms-dev-int`), the RDS instance and subnet group (`csms-dev`), and the network resources (`csms-dev...`).

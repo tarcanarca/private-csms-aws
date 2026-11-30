@@ -27,7 +27,6 @@ resource "aws_ecr_repository" "app" {
 #   aws secretsmanager put-secret-value --secret-id <name> --secret-string '...'
 resource "aws_secretsmanager_secret" "internal_api_token" { name = "${local.name}/internal-api-token" }
 resource "aws_secretsmanager_secret" "operator_api_token" { name = "${local.name}/operator-api-token" }
-resource "aws_secretsmanager_secret" "database_url" { name = "${local.name}/database-url" }
 
 module "public_alb" {
   source               = "../../modules/alb"
@@ -114,7 +113,7 @@ module "control" {
   secrets = {
     INTERNAL_API_TOKEN = aws_secretsmanager_secret.internal_api_token.arn
     OPERATOR_API_TOKEN = aws_secretsmanager_secret.operator_api_token.arn
-    DATABASE_URL       = aws_secretsmanager_secret.database_url.arn
+    DATABASE_URL       = module.database.database_url_secret_arn # value written by the database module
   }
 }
 
