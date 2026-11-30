@@ -57,7 +57,7 @@ data "aws_secretsmanager_secret_version" "db" {
 
 locals {
   creds = jsondecode(data.aws_secretsmanager_secret_version.db.secret_string)
-  name = "csms-db"
+  name  = "csms-db"
 
   # urlencode matters: generated passwords can contain characters like : / ? # @
   database_url = "postgres://${urlencode(local.creds.username)}:${urlencode(local.creds.password)}@${aws_db_instance.this.address}:${aws_db_instance.this.port}/${aws_db_instance.this.db_name}"
@@ -76,3 +76,6 @@ resource "aws_secretsmanager_secret_version" "database_url" {
 output "endpoint" { value = aws_db_instance.this.address }
 output "master_secret_arn" { value = aws_db_instance.this.master_user_secret[0].secret_arn }
 output "database_url_app" { value = local.database_url }
+# Taken from the version resource, not the secret, so consumers (ECS task definitions)
+# are created only after the secret has an AWSCURRENT value.
+output "database_url_secret_arn" { value = aws_secretsmanager_secret_version.database_url.arn }
