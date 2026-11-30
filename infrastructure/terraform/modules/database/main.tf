@@ -57,7 +57,7 @@ data "aws_secretsmanager_secret_version" "db" {
 
 locals {
   creds = jsondecode(data.aws_secretsmanager_secret_version.db.secret_string)
-  name = "csms-db"
+  name  = "csms-db"
 
   # urlencode matters: generated passwords can contain characters like : / ? # @
   database_url = "postgres://${urlencode(local.creds.username)}:${urlencode(local.creds.password)}@${aws_db_instance.this.address}:${aws_db_instance.this.port}/${aws_db_instance.this.db_name}"

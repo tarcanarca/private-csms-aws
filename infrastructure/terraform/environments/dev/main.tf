@@ -89,8 +89,8 @@ module "gateway" {
     REQUIRE_FORWARDED_HTTPS = "true"
     DRAIN_TIMEOUT_MS        = "20000"
   }
-  log_retention_days         = var.log_retention_days
-  secrets                    = {
+  log_retention_days = var.log_retention_days
+  secrets = {
     INTERNAL_API_TOKEN = aws_secretsmanager_secret.internal_api_token.arn
   }
 }
@@ -130,7 +130,7 @@ output "public_alb_dns" { value = module.public_alb.dns_name }
 output "internal_alb_dns" { value = module.internal_alb.dns_name }
 output "database_endpoint" { value = module.database.endpoint }
 output "database_url_app" {
-  value = module.database.database_url_app
+  value     = module.database.database_url_app
   sensitive = true
 }
 output "database_master_secret_arn" { value = module.database.master_secret_arn }
