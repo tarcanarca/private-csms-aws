@@ -2,6 +2,10 @@ variable "region" {
   description = "AWS region (decision pending; see ADR-0001)."
   type        = string
 }
+variable "profile" {
+  description = "AWS profile to use"
+  type        = string
+}
 variable "public_certificate_arn" {
   description = "ACM certificate for the public station WSS endpoint."
   type        = string

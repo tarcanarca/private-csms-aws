@@ -55,23 +55,23 @@ module "internal_alb" {
 
 # Private zone for exactly one host, so it does not shadow other records under the parent domain.
 # The internal ALB certificate is issued for this name, not for the amazonaws.com DNS name.
-resource "aws_route53_zone" "internal" {
-  name = var.internal_hostname
-  vpc {
-    vpc_id = module.network.vpc_id
-  }
-}
+#resource "aws_route53_zone" "internal" {
+#  name = var.internal_hostname
+#  vpc {
+#    vpc_id = module.network.vpc_id
+#  }
+#}
 
-resource "aws_route53_record" "internal_alb" {
-  zone_id = aws_route53_zone.internal.zone_id
-  name    = var.internal_hostname
-  type    = "A"
-  alias {
-    name                   = module.internal_alb.dns_name
-    zone_id                = module.internal_alb.zone_id
-    evaluate_target_health = true
-  }
-}
+#resource "aws_route53_record" "internal_alb" {
+#  zone_id = aws_route53_zone.internal.zone_id
+#  name    = var.internal_hostname
+#  type    = "A"
+#  alias {
+#    name                   = module.internal_alb.dns_name
+#    zone_id                = module.internal_alb.zone_id
+#    evaluate_target_health = true
+#  }
+#}
 
 module "gateway" {
   source                     = "../../modules/ecs-service"
@@ -86,12 +86,14 @@ module "gateway" {
   ingress_security_group_ids = [module.public_alb.security_group_id]
   stop_timeout               = 30
   environment = {
-    CONTROL_BASE_URL        = "https://${aws_route53_record.internal_alb.fqdn}" # fqdn: record exists before tasks start
+    CONTROL_BASE_URL        = "https://${var.internal_hostname}" # fqdn: record exists before tasks start
     REQUIRE_FORWARDED_HTTPS = "true"
     DRAIN_TIMEOUT_MS        = "20000"
   }
   log_retention_days         = var.log_retention_days
-  secrets                    = { INTERNAL_API_TOKEN = aws_secretsmanager_secret.internal_api_token.arn }
+  secrets                    = {
+    INTERNAL_API_TOKEN = aws_secretsmanager_secret.internal_api_token.arn
+  }
 }
 
 module "control" {
@@ -128,4 +130,8 @@ module "database" {
 output "public_alb_dns" { value = module.public_alb.dns_name }
 output "internal_alb_dns" { value = module.internal_alb.dns_name }
 output "database_endpoint" { value = module.database.endpoint }
+output "database_url_app" {
+  value = module.database.database_url_app
+  sensitive = true
+}
 output "database_master_secret_arn" { value = module.database.master_secret_arn }
