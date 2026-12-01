@@ -73,6 +73,7 @@ jobs:
           role-to-assume: ${{ vars.AWS_ECR_PUSH_ROLE_ARN }}
           role-session-name: ci-publish-${{ github.run_id }}
           aws-region: ${{ vars.AWS_REGION }}
+          role-skip-session-tagging: true
       - uses: aws-actions/amazon-ecr-login@v2
       - id: exists
         # ECR repositories are immutable: a re-run for the same commit must not push again.
