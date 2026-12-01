@@ -160,3 +160,25 @@ export async function recordBoot(q: Queryable, req: BootRequest, decision: BootD
     ],
   );
 }
+/**
+ * Create the station, or reset its registration status and credential if it exists.
+ * Boot-derived state (vendor, model, boot_count, ...) is never touched. For demo seeding only.
+ */
+export async function upsertStation(
+  q: Queryable,
+  stationId: string,
+  status: RegistrationStatus,
+  credentialHash: string | null,
+): Promise<'created' | 'updated'> {
+  const { rows } = await q.query<{ created: boolean }>(
+    `INSERT INTO station.station (station_id, registration_status, credential_hash)
+     VALUES ($1, $2, $3)
+     ON CONFLICT (station_id) DO UPDATE
+       SET registration_status = EXCLUDED.registration_status,
+           credential_hash = EXCLUDED.credential_hash,
+           updated_at = now()
+     RETURNING (xmax = 0) AS created`,
+    [stationId, status, credentialHash],
+  );
+  return rows[0]!.created ? 'created' : 'updated';
+}

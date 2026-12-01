@@ -11,8 +11,8 @@ Related: [DELIVERY](DELIVERY.md) (CI gates and the change workflow), [ENVIRONMEN
 | Location | Purpose | Vitest project | Runs where | Status |
 |---|---|---|---|---|
 | `*.test.ts` next to source (`packages/**/src`, `apps/**/src`) | Pure logic and unit behavior | `unit` | local, CI job `node` | Exists (5 files, for example `session.test.ts`, `password.test.ts`) |
-| `tests/protocol` | OCPP 1.6 schema and contract tests (BootNotification, Heartbeat) and vendored schema provenance | `unit` | local, CI | Exists (2 files). OCPP 2.0.1 is not covered. |
-| `tests/integration` | Gateway and control service with a real PostgreSQL: boot flow across two gateway replicas, handshake security, HTTP API, migrator | `integration` | local (Compose Postgres), CI (Postgres service container) | Exists (2 files) |
+| `tests/protocol` | OCPP 1.6 schema and contract tests (BootNotification, Heartbeat) and vendored schema provenance | `unit` | local, CI | Exists (3 files). OCPP 2.0.1 is not covered. |
+| `tests/integration` | Gateway and control service with a real PostgreSQL: boot flow across two gateway replicas, handshake security, HTTP API, migrator, demo station seed | `integration` | local (Compose Postgres), CI (Postgres service container) | Exists (3 files) |
 | `tests/reliability` | Failure paths: commit failure, database down, control service unreachable, response loss after commit, protocol abuse, connection lifecycle and drain | `integration` | local today | Exists (1 file, `failures.test.ts`). Runs against local fakes and fault injection, not against AWS. |
 | `tests/load` | Connection and session load profiles toward the targets in [RELIABILITY](RELIABILITY.md) | none | `dev` only | Planned. The directory does not exist. |
 | `tests/support` | Shared helpers: `charger.ts` (charger harness), `db.ts` (isolated database per test), `faults.ts`, `stack.ts` | not a test project | used by the layers above | Exists |
