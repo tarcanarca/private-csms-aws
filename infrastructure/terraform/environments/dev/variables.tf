@@ -55,3 +55,13 @@ variable "ecs_desired_count" {
   type        = number
   default     = 2
 }
+variable "github_repository" {
+  description = "GitHub repository (owner/name) whose workflows may assume the CI and CD roles through OIDC."
+  type        = string
+  default     = "tarcanarca/private-csms-aws"
+}
+variable "create_github_oidc_provider" {
+  description = "Create the GitHub Actions OIDC provider. Set false if the AWS account already has one for https://token.actions.githubusercontent.com (an account can have only one)."
+  type        = bool
+  default     = true
+}

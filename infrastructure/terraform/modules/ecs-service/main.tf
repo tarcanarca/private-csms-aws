@@ -149,6 +149,9 @@ resource "aws_ecs_service" "this" {
   deployment_maximum_percent         = 200
   health_check_grace_period_seconds  = var.target_group_arn == null ? null : 30
   depends_on                         = [var.egress_dependency]
+  # CD registers new task definition revisions and points the service at them (ADR 0005).
+  # var.image only seeds the first task definition.
+  lifecycle { ignore_changes = [task_definition] }
   deployment_circuit_breaker {
     enable   = true
     rollback = true
@@ -169,3 +172,8 @@ resource "aws_ecs_service" "this" {
 }
 
 output "security_group_id" { value = aws_security_group.this.id }
+output "service_arn" { value = aws_ecs_service.this.id }
+output "task_definition_family" { value = aws_ecs_task_definition.this.family }
+output "execution_role_arn" { value = aws_iam_role.execution.arn }
+output "task_role_arn" { value = aws_iam_role.task.arn }
+output "log_group_arn" { value = aws_cloudwatch_log_group.this.arn }

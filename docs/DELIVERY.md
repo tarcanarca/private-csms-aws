@@ -2,30 +2,56 @@
 
 How a change moves from idea to deployment, which checks run today, and which parts are still planned. This file also holds the workflow rules (section 9), which are the source of truth for the condensed copies in `.kiro/steering/` and `AGENTS.md`.
 
-Status: describes the current pipeline plus planned delivery steps (marked as planned). Last verified: 2026-11-23 against `.github/workflows/ci.yml`, `package.json` and `infrastructure/terraform/`.
+Status: describes the current pipeline plus planned delivery steps (marked as planned). Last verified: 2026-12-01 against `.github/workflows/ci.yml`, `.github/workflows/cd.yml`, `scripts/deploy-dev.sh`, `package.json` and `infrastructure/terraform/`. The `cd` workflow and the `publish` job have not run in GitHub yet; they need the one-time setup in section 3.
 
 Related: [ENVIRONMENTS](ENVIRONMENTS.md), [TESTING](TESTING.md), [RELIABILITY](RELIABILITY.md), [architecture](architecture.md).
 
 ## 1. Pipeline today
 
-Defined in `.github/workflows/ci.yml`, workflow name `ci`. Triggers: push to `main` and every pull request. Permissions: `contents: read`.
+Two workflows. Decision record: [ADR 0005](adr/0005-cd-owns-running-image.md).
 
-| Job | What it runs | Notes |
-|---|---|---|
-| `node` | `npm ci`, `npm run typecheck`, `npm run lint`, `npm run test:unit`, `npm run test:integration` | Node 22, npm cache, Postgres 16 service container (`postgres:16-alpine`, host port 5433) for integration tests. |
-| `terraform` | `terraform fmt -check -recursive infrastructure/terraform`, `terraform init -backend=false`, `terraform validate` | Terraform 1.9.8. Validates `environments/dev` only. No backend, no plan, no apply. |
-| `images` | `docker build --build-arg APP=<app> -t csms/<app>:ci .` | Matrix over `ocpp-gateway` and `charging-control`. Images are built only, not pushed. |
+### 1.1 `ci` (`.github/workflows/ci.yml`)
 
-The three jobs run independently of each other. The workflow has no deploy, smoke test or production step.
+Triggers: push to `main` and every pull request. Default permissions: `contents: read`.
+
+| Job | Runs on | What it runs | Notes |
+|---|---|---|---|
+| `node` | PR, main | `npm ci`, `npm run typecheck`, `npm run lint`, `npm run test:unit`, `npm run test:integration` | Node 22, npm cache, Postgres 16 service container (`postgres:16-alpine`, host port 5433) for integration tests. |
+| `terraform` | PR, main | `terraform fmt -check -recursive infrastructure/terraform`, `terraform init -backend=false`, `terraform validate` | Terraform 1.9.8. Validates `environments/dev` only. No backend, no plan, no apply. |
+| `images` | PR, main | buildx build of `ocpp-gateway` and `charging-control` for `linux/amd64`, no push | Proves both images build for the platform ECS runs. |
+| `publish` | main (push) only, after `node`, `terraform` and `images` | Builds both images and pushes `<account>.dkr.ecr.<region>.amazonaws.com/<app>:<sha7>` | `<sha7>` is `git rev-parse --short=7 HEAD`. Skips the push when the tag already exists, because the ECR repositories are immutable. Assumes the role `csms-dev-github-ecr-push` through OIDC (trusted from `main` only). |
+
+### 1.2 `cd` (`.github/workflows/cd.yml`)
+
+Deploys to `dev`. Triggers:
+
+- `workflow_run`: the `ci` workflow completed with success for a push to `main`. The run deploys the commit that passed `ci` (`head_sha`), tag `git rev-parse --short=7`.
+- `workflow_dispatch` with a required `image_tag` input, run from `main`. Use it to re-deploy or roll back to any tag that is still in ECR.
+
+Settings: GitHub environment `dev`, `concurrency: cd-dev` (one deploy at a time, no cancellation), role `csms-dev-github-deploy` through OIDC. The logic is in `scripts/deploy-dev.sh`, which can also be run locally:
+
+```sh
+scripts/deploy-dev.sh --tag 3f2a9c1 --dry-run   # read-only: checks the images and services, prints the task definitions
+scripts/deploy-dev.sh --tag 3f2a9c1             # deploys
+```
+
+Steps of the script, in order:
+
+1. **Preflight.** Both images exist in ECR for the tag. Both ECS services are `ACTIVE` with `desiredCount > 0` (a paused `dev` fails here, see [DEV-PAUSE-RESUME](DEV-PAUSE-RESUME.md)).
+2. **Register.** For each service, copy the latest ACTIVE task definition revision of the family, replace only the container image, register it as a new revision.
+3. **Migrate (required).** Run `node apps/charging-control/dist/migrate.js` as a one-off Fargate task on the new `charging-control` revision, with the service's network configuration. The task output is printed. The step fails unless the container exits with code 0. On failure no service is updated.
+4. **Update.** `update-service` for `charging-control` and `ocpp-gateway` with the new revisions. The desired count is not changed.
+5. **Wait.** Wait until each service's new deployment reports `COMPLETED` and the services are stable. The step fails if a deployment is `FAILED` (circuit breaker rollback) or the wait times out (1200 s).
+
+Not in `cd`: Terraform, smoke tests, production.
 
 ## 2. Planned, not implemented
 
-None of the following exists in `ci.yml` or elsewhere in the repository today.
+None of the following exists in the workflows or elsewhere in the repository today.
 
-- Push of images to a registry, identified by digest.
+- Registry push and deploy by image digest (today: immutable tags).
 - `terraform plan` on pull requests.
 - `terraform apply` per environment.
-- Automatic deploy to `dev`.
 - Post-deploy smoke tests against `dev`.
 - Production deploy with approval (`prod` is not provisioned, see [ENVIRONMENTS](ENVIRONMENTS.md)).
 - Image signing and security scans (architecture section 13, item 14).
@@ -41,6 +67,21 @@ Target flow per environment (**planned**, apply is not automated):
 3. `prod` gets its own `environments/prod` and its own role and state. Nothing is applied to `prod` without explicit human approval.
 
 Today, apply is run manually by a human with credentials for the target environment. **Assumption:** no other apply process exists, since none is defined in the repository.
+
+**Who owns what in `dev`.** Terraform creates the ECS services and task definitions. After that, `cd` owns the image the services run: it registers new task definition revisions and points the services at them. `aws_ecs_service.this` ignores changes to `task_definition`, and `gateway_image` and `control_image` in `terraform.tfvars` only seed the first creation ([ADR 0005](adr/0005-cd-owns-running-image.md)). Read the running image with `aws ecs describe-services --profile free-csms --cluster csms-dev --services ocpp-gateway charging-control`. A `terraform apply` that changes the task definition registers a revision, and the services pick it up at the next `cd` run.
+
+### One-time setup for CI publish and CD
+
+1. Apply `environments/dev` once, by a human. It creates the GitHub OIDC provider, the roles `csms-dev-github-ecr-push` and `csms-dev-github-deploy`, and their policies. If the AWS account already has the GitHub OIDC provider, set `create_github_oidc_provider = false` first. Set `github_repository` if the repository is not `tarcanarca/private-csms-aws`.
+2. Read the role ARNs: `terraform output github_ecr_push_role_arn github_deploy_role_arn`.
+3. In GitHub, add repository variables (not secrets): `AWS_REGION` (`eu-north-1`), `AWS_ACCOUNT_ID`, `AWS_ECR_PUSH_ROLE_ARN`, `AWS_DEPLOY_ROLE_ARN`.
+4. In GitHub, create the environment `dev`. Optionally restrict its deployment branches to `main`. Add required reviewers there if deploys should need approval.
+5. Verify: merge a small change, watch `ci` (`publish` pushes both `<sha7>` tags), then `cd`. Confirm both services run `:<sha7>` and that `terraform plan` shows no service or task definition changes.
+
+Checks for the migration step:
+
+- No-op case: deploy with the migrations already applied. The task log shows the migrator finishing and the step exits 0.
+- Failure case: with a copy of the script, change `MIGRATE_COMMAND` to a failing command and run it against `dev`. The run fails after the migration task and neither service changes.
 
 ## 4. Quality gates before merge
 
@@ -63,11 +104,11 @@ Review gates:
 
 ## 5. Deployment safety
 
-Deployment itself is not automated yet (section 2). The intended practices are:
+Deployment to `dev` is automated (section 1.2). Production deployment is not. The practices are:
 
-- **Rolling deploys.** ECS services replace tasks gradually, with connection draining so WebSocket connections end cleanly (architecture sections 9 and 12, phase 7). Status: planned.
-- **Migration compatibility.** Each database migration works with both the previous and the next application version (expand, then contract). Migrations are forward-only. Status: practice to follow. Migrations currently run through `npm run migrate`.
-- **Rollback.** Redeploy the previous image digest. Because migrations are compatible with the previous version, rollback does not need a schema rollback. Status: planned, requires registry push by digest (section 2).
+- **Rolling deploys.** ECS services replace tasks gradually (minimum healthy 100 percent, maximum 200 percent) with a deployment circuit breaker that rolls back a failing rollout. `cd` waits for the rollout and fails the run on rollback. Connection draining for WebSocket connections is in the gateway (`DRAIN_TIMEOUT_MS`, `stopTimeout`). Status: implemented for `dev`, not yet exercised through `cd`.
+- **Migration compatibility.** Each database migration works with both the previous and the next application version (expand, then contract). Migrations are forward-only. Status: practice to follow. `cd` runs the migrations as a required one-off task before any service is updated, so the old version keeps running against the new schema during the rollout. `npm run migrate` remains the local command.
+- **Rollback.** Run `cd` manually with the previous image tag. Because migrations are compatible with the previous version, rollback does not need a schema rollback. The rollback fails in preflight if that tag is no longer in ECR. Status: implemented by tag. Deploy by digest is planned (section 2).
 
 ## 6. AI-assisted development
 

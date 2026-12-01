@@ -12,6 +12,8 @@ Add `--yes` to pass `-auto-approve` to Terraform. Both scripts can be re-run. Th
 
 Terraform only, without the database: `terraform apply -var-file=pause.tfvars` or `-var-file=active.tfvars` in `infrastructure/terraform/environments/dev`. Do not resume this way while RDS is stopped, because the tasks would start without a database.
 
+Deployments: the `cd` workflow and `scripts/deploy-dev.sh` fail early while `dev` is paused (service `desiredCount` is 0 and RDS is stopped), because migrations cannot run. Resume first, then deploy. A resume uses the image the services run now, because Terraform ignores the service task definition ([ADR 0005](adr/0005-cd-owns-running-image.md)). `gateway_image` and `control_image` in `terraform.tfvars` only seed the first creation of the services.
+
 ## 2. Resource classification
 | Resource | Class | Paused behaviour |
 |---|---|---|
