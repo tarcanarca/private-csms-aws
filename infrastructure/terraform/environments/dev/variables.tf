@@ -55,13 +55,3 @@ variable "ecs_desired_count" {
   type        = number
   default     = 2
 }
-variable "github_oidc_subject_prefix" {
-  description = "Prefix of the GitHub OIDC sub claim for this repository. Repositories with immutable subjects use repo:<owner>@<owner_id>/<repo>@<repo_id>; older ones use repo:<owner>/<repo>. Read it with: gh api repos/<owner>/<repo>/actions/oidc/customization/sub (field sub_claim_prefix)."
-  type        = string
-  default     = "repo:tarcanarca@12894444/private-csms-aws@1462937130"
-}
-variable "create_github_oidc_provider" {
-  description = "Create the GitHub Actions OIDC provider. Set false if the AWS account already has one for https://token.actions.githubusercontent.com (an account can have only one)."
-  type        = bool
-  default     = true
-}

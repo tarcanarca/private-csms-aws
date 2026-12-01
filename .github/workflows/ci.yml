@@ -51,12 +51,13 @@ jobs:
           cache-from: type=gha,scope=${{ matrix.app }}
           cache-to: type=gha,scope=${{ matrix.app }},mode=max
   # Main only: push immutable images tagged with the short commit SHA to ECR. The cd workflow deploys them.
-  # One-time setup: docs/DELIVERY.md section 3 (repository variables AWS_REGION, AWS_ACCOUNT_ID, AWS_ECR_PUSH_ROLE_ARN).
+  # One-time setup: docs/DELIVERY.md section 3 (repository variables AWS_REGION, AWS_ACCOUNT_ID, AWS_ECR_PUSH_ROLE_ARN;
+  # repository secrets AWS_ACCESS_KEY_ID, AWS_SECRET_ACCESS_KEY of the IAM user csms-dev-github-actions).
   publish:
     if: github.event_name == 'push' && github.ref == 'refs/heads/main'
     needs: [node, terraform, images]
     runs-on: ubuntu-latest
-    permissions: { contents: read, id-token: write }
+    permissions: { contents: read }
     strategy:
       matrix: { app: [ocpp-gateway, charging-control] }
     env:
@@ -67,7 +68,10 @@ jobs:
         run: echo "value=$(git rev-parse --short=7 HEAD)" >> "$GITHUB_OUTPUT"
       - uses: aws-actions/configure-aws-credentials@v4
         with:
+          aws-access-key-id: ${{ secrets.AWS_ACCESS_KEY_ID }}
+          aws-secret-access-key: ${{ secrets.AWS_SECRET_ACCESS_KEY }}
           role-to-assume: ${{ vars.AWS_ECR_PUSH_ROLE_ARN }}
+          role-session-name: ci-publish-${{ github.run_id }}
           aws-region: ${{ vars.AWS_REGION }}
       - uses: aws-actions/amazon-ecr-login@v2
       - id: exists

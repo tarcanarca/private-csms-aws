@@ -19,7 +19,7 @@ Triggers: push to `main` and every pull request. Default permissions: `contents:
 | `node` | PR, main | `npm ci`, `npm run typecheck`, `npm run lint`, `npm run test:unit`, `npm run test:integration` | Node 22, npm cache, Postgres 16 service container (`postgres:16-alpine`, host port 5433) for integration tests. |
 | `terraform` | PR, main | `terraform fmt -check -recursive infrastructure/terraform`, `terraform init -backend=false`, `terraform validate` | Terraform 1.9.8. Validates `environments/dev` only. No backend, no plan, no apply. |
 | `images` | PR, main | buildx build of `ocpp-gateway` and `charging-control` for `linux/amd64`, no push | Proves both images build for the platform ECS runs. |
-| `publish` | main (push) only, after `node`, `terraform` and `images` | Builds both images and pushes `<account>.dkr.ecr.<region>.amazonaws.com/<app>:<sha7>` | `<sha7>` is `git rev-parse --short=7 HEAD`. Skips the push when the tag already exists, because the ECR repositories are immutable. Assumes the role `csms-dev-github-ecr-push` through OIDC (trusted from `main` only). |
+| `publish` | main (push) only, after `node`, `terraform` and `images` | Builds both images and pushes `<account>.dkr.ecr.<region>.amazonaws.com/<app>:<sha7>` | `<sha7>` is `git rev-parse --short=7 HEAD`. Skips the push when the tag already exists, because the ECR repositories are immutable. Signs in as the IAM user `csms-dev-github-actions` (repository secrets) and assumes the role `csms-dev-github-ecr-push`. Only runs for pushes to `main` (job condition). |
 
 ### 1.2 `cd` (`.github/workflows/cd.yml`)
 
@@ -28,7 +28,7 @@ Deploys to `dev`. Triggers:
 - `workflow_run`: the `ci` workflow completed with success for a push to `main`. The run deploys the commit that passed `ci` (`head_sha`), tag `git rev-parse --short=7`.
 - `workflow_dispatch` with a required `image_tag` input, run from `main`. Use it to re-deploy or roll back to any tag that is still in ECR.
 
-Settings: GitHub environment `dev`, `concurrency: cd-dev` (one deploy at a time, no cancellation), role `csms-dev-github-deploy` through OIDC. The logic is in `scripts/deploy-dev.sh`, which can also be run locally:
+Settings: GitHub environment `dev`, `concurrency: cd-dev` (one deploy at a time, no cancellation), IAM user `csms-dev-github-actions` assuming the role `csms-dev-github-deploy`. The logic is in `scripts/deploy-dev.sh`, which can also be run locally:
 
 ```sh
 scripts/deploy-dev.sh --tag 3f2a9c1 --dry-run   # read-only: checks the images and services, prints the task definitions
@@ -72,11 +72,16 @@ Today, apply is run manually by a human with credentials for the target environm
 
 ### One-time setup for CI publish and CD
 
-1. Apply `environments/dev` once, by a human. It creates the GitHub OIDC provider, the roles `csms-dev-github-ecr-push` and `csms-dev-github-deploy`, and their policies. If the AWS account already has the GitHub OIDC provider, set `create_github_oidc_provider = false` first. The roles trust the repository through `github_oidc_subject_prefix`. Its default is the immutable subject prefix of this repository (`gh api repos/tarcanarca/private-csms-aws/actions/oidc/customization/sub`, field `sub_claim_prefix`). Change it if the repository is renamed, moved or has the older `repo:<owner>/<repo>` subject format.
-2. Read the role ARNs: `terraform output github_ecr_push_role_arn github_deploy_role_arn`.
-3. In GitHub, add repository variables (not secrets): `AWS_REGION` (`eu-north-1`), `AWS_ACCOUNT_ID`, `AWS_ECR_PUSH_ROLE_ARN`, `AWS_DEPLOY_ROLE_ARN`.
-4. In GitHub, create the environment `dev`. Optionally restrict its deployment branches to `main`. Add required reviewers there if deploys should need approval.
-5. Verify: merge a small change, watch `ci` (`publish` pushes both `<sha7>` tags), then `cd`. Confirm both services run `:<sha7>` and that `terraform plan` shows no service or task definition changes.
+GitHub authenticates with an access key of the IAM user `csms-dev-github-actions`, because the account cannot use the GitHub OIDC provider ([ADR 0005](adr/0005-cd-owns-running-image.md)). The user can only assume the two roles. The roles hold the permissions.
+
+1. Apply `environments/dev` once, by a human. It creates the IAM user `csms-dev-github-actions`, the roles `csms-dev-github-ecr-push` and `csms-dev-github-deploy`, and their policies. The roles trust only that user.
+2. Create the access key outside Terraform, so the secret never enters Terraform state: `aws iam create-access-key --profile free-csms --user-name csms-dev-github-actions`.
+3. In GitHub, add repository secrets `AWS_ACCESS_KEY_ID` and `AWS_SECRET_ACCESS_KEY` with the key from step 2. Repository level, because `publish` does not use the `dev` environment.
+4. Read the role ARNs: `terraform output github_ecr_push_role_arn github_deploy_role_arn`. In GitHub, add repository variables (not secrets) `AWS_REGION` (`eu-north-1`), `AWS_ACCOUNT_ID` and `AWS_ECR_PUSH_ROLE_ARN`, and `AWS_DEPLOY_ROLE_ARN` (repository or `dev` environment).
+5. In GitHub, create the environment `dev` and restrict its deployment branches to `main`. With static keys, this branch rule and the job conditions are what keep other branches from deploying. Add required reviewers there if deploys should need approval.
+6. Verify: merge a small change, watch `ci` (`publish` pushes both `<sha7>` tags), then `cd`. Confirm both services run `:<sha7>` and that `terraform plan` shows no service or task definition changes.
+
+Key rotation: create a second key for the user, update both secrets, run `ci` or `cd` once, then delete the old key (`aws iam delete-access-key --profile free-csms --user-name csms-dev-github-actions --access-key-id <old>`). An IAM user has at most two keys. If a key leaks, delete it first: it can only do what the two roles allow.
 
 Checks for the migration step:
 

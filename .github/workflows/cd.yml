@@ -29,7 +29,7 @@ jobs:
     runs-on: ubuntu-latest
     timeout-minutes: 45
     environment: dev
-    permissions: { contents: read, id-token: write }
+    permissions: { contents: read }
     steps:
       - uses: actions/checkout@v4
         with:
@@ -48,7 +48,10 @@ jobs:
           echo "Deploying image tag \`$tag\` to dev" >> "$GITHUB_STEP_SUMMARY"
       - uses: aws-actions/configure-aws-credentials@v4
         with:
+          aws-access-key-id: ${{ secrets.AWS_ACCESS_KEY_ID }}
+          aws-secret-access-key: ${{ secrets.AWS_SECRET_ACCESS_KEY }}
           role-to-assume: ${{ vars.AWS_DEPLOY_ROLE_ARN }}
+          role-session-name: cd-dev-${{ github.run_id }}
           aws-region: ${{ vars.AWS_REGION }}
       - name: Deploy (preflight, new task definition revisions, migrations, service update, wait)
         env:
