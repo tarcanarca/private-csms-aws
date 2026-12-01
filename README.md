@@ -48,12 +48,25 @@ npm run test:unit              # no database needed
 # run the real processes
 export DATABASE_URL=postgres://csms:csms@localhost:5433/csms INTERNAL_API_TOKEN=dev-internal OPERATOR_API_TOKEN=dev-operator
 npm run migrate
+npm run db:seed                # optional: demo stations DEMO-001.. (see "Demo data")
 PORT=8080 node apps/charging-control/dist/main.js &
 CONTROL_BASE_URL=http://127.0.0.1:8080 PORT=9001 node apps/ocpp-gateway/dist/main.js &
 curl -s -XPOST localhost:8080/api/v1/stations -H 'authorization: Bearer dev-operator' \
   -H 'content-type: application/json' -d '{"stationId":"CP001"}'    # returns the one-time password
 # connect a charger to ws://localhost:9001/ocpp/CP001 with subprotocol ocpp1.6 and Basic auth CP001:<password>
 ```
+
+### Demo data
+`npm run db:seed` creates six demo stations (run `npm run migrate` first). It is idempotent: a re-run resets each demo station's status and credential and leaves boot-derived data (vendor, boot count) alone.
+
+| Station | Status | Password |
+|---|---|---|
+| `DEMO-001`, `DEMO-002`, `DEMO-003` | Accepted | `demo-<stationId>` |
+| `DEMO-PENDING` | Pending | `demo-DEMO-PENDING` |
+| `DEMO-REJECTED` | Rejected | `demo-DEMO-REJECTED` |
+| `DEMO-NOCRED` | Accepted, no credential (cannot authenticate) | none |
+
+The passwords are public, so the script refuses to run unless `SEED_ENVIRONMENT` is `local` or `dev` (`npm run db:seed` defaults it to `local`). In a built container, run `SEED_ENVIRONMENT=dev node apps/charging-control/dist/seed.js` with `DATABASE_URL` set, the same way as `migrate.js`. Never seed `prod`.
 
 Docker: `docker build --build-arg APP=charging-control -t csms/charging-control .` (same for `ocpp-gateway`).
 Terraform (validate only): `cd infrastructure/terraform/environments/dev && terraform init -backend=false && terraform validate`.

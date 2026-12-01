@@ -21,6 +21,7 @@
     "db:up": "docker compose up -d --wait postgres",
     "db:down": "docker compose down",
     "migrate": "npm run build && node apps/charging-control/dist/migrate.js",
+    "db:seed": "npm run build && SEED_ENVIRONMENT=${SEED_ENVIRONMENT:-local} node apps/charging-control/dist/seed.js",
     "dev:control": "npm run build && node apps/charging-control/dist/main.js",
     "dev:gateway": "npm run build && node apps/ocpp-gateway/dist/main.js"
   },
