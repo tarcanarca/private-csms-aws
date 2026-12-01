@@ -53,6 +53,7 @@ jobs:
           role-to-assume: ${{ vars.AWS_DEPLOY_ROLE_ARN }}
           role-session-name: cd-dev-${{ github.run_id }}
           aws-region: ${{ vars.AWS_REGION }}
+          role-skip-session-tagging: true
       - name: Deploy (preflight, new task definition revisions, migrations, service update, wait)
         env:
           IMAGE_TAG: ${{ steps.tag.outputs.value }}
