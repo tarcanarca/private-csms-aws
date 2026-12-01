@@ -10,3 +10,5 @@ coverage/
 
 # Terraform variable files may hold account-specific values
 *.tfvars
+!infrastructure/terraform/environments/dev/pause.tfvars
+!infrastructure/terraform/environments/dev/active.tfvars

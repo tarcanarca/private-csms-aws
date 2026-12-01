@@ -45,3 +45,13 @@ variable "log_retention_days" {
   type        = number
   default     = 30
 }
+variable "paused" {
+  description = "Idle-cost switch for dev. true scales ECS services to 0 and removes the NAT gateway and its Elastic IP. The database, ALBs, VPC, secrets and logs are kept. The RDS instance is stopped separately by scripts/pause-dev.sh, because aws_db_instance has no stop attribute."
+  type        = bool
+  default     = false
+}
+variable "ecs_desired_count" {
+  description = "Task count per ECS service while not paused."
+  type        = number
+  default     = 2
+}

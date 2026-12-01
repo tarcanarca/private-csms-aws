@@ -54,6 +54,7 @@ Source of truth: [docs/DELIVERY.md](docs/DELIVERY.md) section 9. Same IDs; updat
 
 - [docs/architecture.md](docs/architecture.md): architecture baseline
 - [docs/ENVIRONMENTS.md](docs/ENVIRONMENTS.md): environments
+- [docs/DEV-PAUSE-RESUME.md](docs/DEV-PAUSE-RESUME.md): pause and resume the dev environment
 - [docs/DELIVERY.md](docs/DELIVERY.md): pipeline, quality gates, workflow rules
 - [docs/RELIABILITY.md](docs/RELIABILITY.md): retry, idempotency, locking, timeouts, capacity
 - [docs/TESTING.md](docs/TESTING.md): test layers and commands

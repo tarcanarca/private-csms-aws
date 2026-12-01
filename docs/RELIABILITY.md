@@ -70,6 +70,7 @@ Limits are recorded only after they are measured.
 | Maximum concurrent WebSocket connections per gateway task | not yet measured |
 | Handshake authentication cost under a reconnect storm (scrypt per handshake, see [ADR 0001](adr/0001-phase-0-1-decisions.md) open decisions) | not yet measured |
 | Database connection pool pressure | not yet measured |
+| `dev` pause: ECS tasks at 0 and RDS stopped, so stations cannot connect and the ALBs return 503 until resume. Applies to `dev` only. See [DEV-PAUSE-RESUME](DEV-PAUSE-RESUME.md). | by design, resume time not measured |
 | Shared AWS account quotas. All environments share one account ([ADR 0004](adr/0004-single-aws-account-environments.md)), so load tests on `dev` can consume quota that `prod` needs. Measure which quotas a load run uses before any large `dev` test. | not yet measured |
 
 ## 6. Evidence locations

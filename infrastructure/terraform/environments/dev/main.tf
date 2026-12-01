@@ -1,11 +1,14 @@
 locals {
   name = "csms-dev"
+  # See docs/DEV-PAUSE-RESUME.md. Paused removes only stateless hourly-billed resources.
+  ecs_desired_count = var.paused ? 0 : var.ecs_desired_count
+  nat_gateway_count = var.paused ? 0 : 1
 }
 
 module "network" {
   source            = "../../modules/network"
   name              = local.name
-  nat_gateway_count = 1
+  nat_gateway_count = local.nat_gateway_count
 }
 
 resource "aws_ecs_cluster" "this" {
@@ -80,6 +83,8 @@ module "gateway" {
   vpc_id                     = module.network.vpc_id
   subnet_ids                 = module.network.private_subnet_ids
   image                      = var.gateway_image
+  desired_count              = local.ecs_desired_count
+  egress_dependency          = module.network.egress_ready
   container_port             = 9000
   target_group_arn           = module.public_alb.target_group_arn
   ingress_security_group_ids = [module.public_alb.security_group_id]
@@ -103,6 +108,8 @@ module "control" {
   vpc_id                     = module.network.vpc_id
   subnet_ids                 = module.network.private_subnet_ids
   image                      = var.control_image
+  desired_count              = local.ecs_desired_count
+  egress_dependency          = module.network.egress_ready
   container_port             = 8080
   target_group_arn           = module.internal_alb.target_group_arn
   ingress_security_group_ids = [module.internal_alb.security_group_id]
