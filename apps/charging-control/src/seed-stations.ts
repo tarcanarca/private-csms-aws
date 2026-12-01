@@ -33,7 +33,7 @@ export interface SeedResult {
 export async function seedStations(pool: Pool, stations: readonly SeedStation[] = SEED_STATIONS): Promise<SeedResult> {
   const result: SeedResult = { created: [], updated: [] };
   for (const s of stations) {
-    const hash = s.hasCredential ? demoPassword(s.stationId) : null;
+    const hash = s.hasCredential ? await hashPassword(demoPassword(s.stationId)) : null;
     const outcome = await upsertStation(pool, s.stationId, s.status, hash);
     result[outcome].push(s.stationId);
   }
