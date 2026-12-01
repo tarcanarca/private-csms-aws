@@ -72,7 +72,7 @@ Today, apply is run manually by a human with credentials for the target environm
 
 ### One-time setup for CI publish and CD
 
-1. Apply `environments/dev` once, by a human. It creates the GitHub OIDC provider, the roles `csms-dev-github-ecr-push` and `csms-dev-github-deploy`, and their policies. If the AWS account already has the GitHub OIDC provider, set `create_github_oidc_provider = false` first. Set `github_repository` if the repository is not `tarcanarca/private-csms-aws`.
+1. Apply `environments/dev` once, by a human. It creates the GitHub OIDC provider, the roles `csms-dev-github-ecr-push` and `csms-dev-github-deploy`, and their policies. If the AWS account already has the GitHub OIDC provider, set `create_github_oidc_provider = false` first. The roles trust the repository through `github_oidc_subject_prefix`. Its default is the immutable subject prefix of this repository (`gh api repos/tarcanarca/private-csms-aws/actions/oidc/customization/sub`, field `sub_claim_prefix`). Change it if the repository is renamed, moved or has the older `repo:<owner>/<repo>` subject format.
 2. Read the role ARNs: `terraform output github_ecr_push_role_arn github_deploy_role_arn`.
 3. In GitHub, add repository variables (not secrets): `AWS_REGION` (`eu-north-1`), `AWS_ACCOUNT_ID`, `AWS_ECR_PUSH_ROLE_ARN`, `AWS_DEPLOY_ROLE_ARN`.
 4. In GitHub, create the environment `dev`. Optionally restrict its deployment branches to `main`. Add required reviewers there if deploys should need approval.
