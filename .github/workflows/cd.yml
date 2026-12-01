@@ -1,0 +1,56 @@
+name: cd
+# Deploys to the dev environment (ADR 0005, docs/DELIVERY.md).
+#  - Automatically after the ci workflow succeeded on a push to main (images were pushed by ci's publish job).
+#  - Manually with an existing image tag, for example to re-deploy or roll back.
+on:
+  workflow_run:
+    workflows: [ci]
+    types: [completed]
+    branches: [main]
+  workflow_dispatch:
+    inputs:
+      image_tag:
+        description: Image tag to deploy (short commit SHA already pushed to ECR, for example 3f2a9c1)
+        required: true
+        type: string
+permissions: { contents: read }
+concurrency:
+  group: cd-dev
+  cancel-in-progress: false
+
+jobs:
+  deploy:
+    if: >-
+      github.ref == 'refs/heads/main' &&
+      (github.event_name == 'workflow_dispatch' ||
+       (github.event.workflow_run.conclusion == 'success' &&
+        github.event.workflow_run.event == 'push' &&
+        github.event.workflow_run.head_branch == 'main'))
+    runs-on: ubuntu-latest
+    timeout-minutes: 45
+    environment: dev
+    permissions: { contents: read, id-token: write }
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          # Automatic runs deploy exactly the commit that passed ci, not whatever main is by now.
+          ref: ${{ github.event.workflow_run.head_sha || github.sha }}
+      - id: tag
+        env:
+          INPUT_TAG: ${{ inputs.image_tag }}
+        run: |
+          if [[ "${{ github.event_name }}" == "workflow_dispatch" ]]; then
+            tag="$INPUT_TAG"
+          else
+            tag="$(git rev-parse --short=7 HEAD)"
+          fi
+          echo "value=$tag" >> "$GITHUB_OUTPUT"
+          echo "Deploying image tag \`$tag\` to dev" >> "$GITHUB_STEP_SUMMARY"
+      - uses: aws-actions/configure-aws-credentials@v4
+        with:
+          role-to-assume: ${{ vars.AWS_DEPLOY_ROLE_ARN }}
+          aws-region: ${{ vars.AWS_REGION }}
+      - name: Deploy (preflight, new task definition revisions, migrations, service update, wait)
+        env:
+          IMAGE_TAG: ${{ steps.tag.outputs.value }}
+        run: scripts/deploy-dev.sh --tag "$IMAGE_TAG"

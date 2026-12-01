@@ -6,7 +6,7 @@ Failure scenarios, retry and idempotency behaviour, and measured results for the
 
 **Status:** Describes current state. No latency, throughput, recovery-time or capacity measurement has been recorded yet.
 
-**Related:** [architecture](architecture.md) · [ADR 0001](adr/0001-phase-0-1-decisions.md) · [ADR 0002 locking](adr/0002-locking-strategy.md) · [ADR 0003 repository port](adr/0003-repository-port.md) · [ADR 0004 single AWS account](adr/0004-single-aws-account-environments.md)
+**Related:** [architecture](architecture.md) · [ADR 0001](adr/0001-phase-0-1-decisions.md) · [ADR 0002 locking](adr/0002-locking-strategy.md) · [ADR 0003 repository port](adr/0003-repository-port.md) · [ADR 0004 single AWS account](adr/0004-single-aws-account-environments.md) · [ADR 0005 CD owns the running image](adr/0005-cd-owns-running-image.md)
 
 ## 1. Targets (not results)
 
@@ -42,6 +42,7 @@ A scenario without an ADR is a signal to write one, or to record why none applie
 | Boot ordering | `last_boot_at` uses `GREATEST`, so a late-applied older boot cannot move it backwards. | [ADR 0001](adr/0001-phase-0-1-decisions.md) D6 | not yet exercised |
 | Per-station serialization | Pessimistic row lock (rule L1). Optimistic row version (rule L2) is a rule for future code and is not used today. | [ADR 0002](adr/0002-locking-strategy.md) | see the first scenario row |
 | Database timeouts | The pool sets `statement_timeout` to 5 s and `idle_in_transaction_session_timeout` to 10 s. No `lock_timeout` is set. | [ADR 0002](adr/0002-locking-strategy.md) | not yet exercised |
+| Deploy to `dev` (`cd` workflow, `scripts/deploy-dev.sh`) | One deploy at a time (`concurrency: cd-dev`, queued runs wait). Order: new task definition revisions, then migrations as a one-off task (timeout 600 s, must exit 0), then service updates. A failed or timed-out migration stops the deploy before any service changes. The rollout wait times out after 1200 s. The ECS deployment circuit breaker rolls back a failing rollout and the run fails. Migrations must work with the previous and the next application version (expand, then contract), because old tasks run during the rollout. | [ADR 0005](adr/0005-cd-owns-running-image.md), [DELIVERY](DELIVERY.md) section 5 | not yet exercised (needs the one-time setup in DELIVERY section 3) |
 | Async inbound events (SQS), outbox, command retries | Described in [architecture section 7](architecture.md#7-reliable-processing-patterns). **Assumption:** not implemented yet. | none yet | not yet exercised |
 
 ## 4. Measured results
