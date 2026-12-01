@@ -1,53 +1,50 @@
-# GitHub Actions access to dev through OIDC (ADR 0005). No long-lived keys.
-# CI role: push images from main. CD role: deploy through the GitHub environment "dev".
+# GitHub Actions access to dev (ADR 0005).
+# The account cannot use the GitHub OIDC provider, so GitHub authenticates as the IAM user below with an access key
+# stored in GitHub secrets. The user can only assume the two roles; the roles hold the actual permissions.
+# CI role: push images. CD role: deploy. The access key is created out-of-band (docs/DELIVERY.md section 3),
+# so the secret never enters Terraform state.
 data "aws_caller_identity" "current" {}
 
 locals {
-  github_oidc_url = "https://token.actions.githubusercontent.com"
-  account_id      = data.aws_caller_identity.current.account_id
-  github_oidc_arn = var.create_github_oidc_provider ? aws_iam_openid_connect_provider.github[0].arn : data.aws_iam_openid_connect_provider.github[0].arn
-  ecr_repo_arns   = [for r in aws_ecr_repository.app : r.arn]
+  account_id    = data.aws_caller_identity.current.account_id
+  ecr_repo_arns = [for r in aws_ecr_repository.app : r.arn]
   ecs_services = {
     gateway = module.gateway
     control = module.control
   }
 }
 
-resource "aws_iam_openid_connect_provider" "github" {
-  count           = var.create_github_oidc_provider ? 1 : 0
-  url             = local.github_oidc_url
-  client_id_list  = ["sts.amazonaws.com"]
-  thumbprint_list = ["6938fd4d98bab03faadb97b34396831e3780aea1"]
+resource "aws_iam_user" "github_actions" {
+  name = "${local.name}-github-actions"
 }
 
-data "aws_iam_openid_connect_provider" "github" {
-  count = var.create_github_oidc_provider ? 0 : 1
-  url   = local.github_oidc_url
-}
-
-data "aws_iam_policy_document" "github_ecr_push_trust" {
+data "aws_iam_policy_document" "github_actions_user" {
   statement {
-    actions = ["sts:AssumeRoleWithWebIdentity"]
+    actions   = ["sts:AssumeRole"]
+    resources = [aws_iam_role.github_ecr_push.arn, aws_iam_role.github_deploy.arn]
+  }
+}
+
+resource "aws_iam_user_policy" "github_actions" {
+  name   = "assume-github-roles"
+  user   = aws_iam_user.github_actions.name
+  policy = data.aws_iam_policy_document.github_actions_user.json
+}
+
+# Both roles trust only the GitHub Actions user.
+data "aws_iam_policy_document" "github_role_trust" {
+  statement {
+    actions = ["sts:AssumeRole"]
     principals {
-      type        = "Federated"
-      identifiers = [local.github_oidc_arn]
-    }
-    condition {
-      test     = "StringEquals"
-      variable = "token.actions.githubusercontent.com:aud"
-      values   = ["sts.amazonaws.com"]
-    }
-    condition {
-      test     = "StringEquals"
-      variable = "token.actions.githubusercontent.com:sub"
-      values   = ["${var.github_oidc_subject_prefix}:ref:refs/heads/main"]
+      type        = "AWS"
+      identifiers = [aws_iam_user.github_actions.arn]
     }
   }
 }
 
 resource "aws_iam_role" "github_ecr_push" {
   name               = "${local.name}-github-ecr-push"
-  assume_role_policy = data.aws_iam_policy_document.github_ecr_push_trust.json
+  assume_role_policy = data.aws_iam_policy_document.github_role_trust.json
 }
 
 data "aws_iam_policy_document" "github_ecr_push" {
@@ -75,29 +72,9 @@ resource "aws_iam_role_policy" "github_ecr_push" {
   policy = data.aws_iam_policy_document.github_ecr_push.json
 }
 
-data "aws_iam_policy_document" "github_deploy_trust" {
-  statement {
-    actions = ["sts:AssumeRoleWithWebIdentity"]
-    principals {
-      type        = "Federated"
-      identifiers = [local.github_oidc_arn]
-    }
-    condition {
-      test     = "StringEquals"
-      variable = "token.actions.githubusercontent.com:aud"
-      values   = ["sts.amazonaws.com"]
-    }
-    condition {
-      test     = "StringEquals"
-      variable = "token.actions.githubusercontent.com:sub"
-      values   = ["${var.github_oidc_subject_prefix}:environment:dev"]
-    }
-  }
-}
-
 resource "aws_iam_role" "github_deploy" {
   name               = "${local.name}-github-deploy"
-  assume_role_policy = data.aws_iam_policy_document.github_deploy_trust.json
+  assume_role_policy = data.aws_iam_policy_document.github_role_trust.json
 }
 
 data "aws_iam_policy_document" "github_deploy" {
@@ -129,7 +106,7 @@ data "aws_iam_policy_document" "github_deploy" {
   }
   statement {
     sid       = "MigrationTasks"
-    actions   = ["ecs:DescribeTasks"]
+    actions   = ["ecs:DescribeTasks", "ecs:StopTask"]
     resources = ["arn:aws:ecs:${var.region}:${local.account_id}:task/${aws_ecs_cluster.this.name}/*"]
   }
   statement {
@@ -156,3 +133,4 @@ resource "aws_iam_role_policy" "github_deploy" {
 
 output "github_ecr_push_role_arn" { value = aws_iam_role.github_ecr_push.arn }
 output "github_deploy_role_arn" { value = aws_iam_role.github_deploy.arn }
+output "github_actions_user_name" { value = aws_iam_user.github_actions.name }
