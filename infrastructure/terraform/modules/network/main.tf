@@ -72,15 +72,24 @@ resource "aws_nat_gateway" "this" {
 resource "aws_route_table" "private" {
   count  = var.az_count
   vpc_id = aws_vpc.this.id
-  dynamic "route" {
-    for_each = var.nat_gateway_count > 0 ? [1] : []
-    content {
-      cidr_block     = "0.0.0.0/0"
-      nat_gateway_id = aws_nat_gateway.this[min(count.index, var.nat_gateway_count - 1)].id
-    }
-  }
+  # Attribute form (not dynamic blocks): route is Optional+Computed, so omitting all route blocks
+  # would leave a stale route to a destroyed NAT gateway. An explicit empty list removes it.
+  route = var.nat_gateway_count > 0 ? [{
+    cidr_block                 = "0.0.0.0/0"
+    nat_gateway_id             = aws_nat_gateway.this[min(count.index, var.nat_gateway_count - 1)].id
+    carrier_gateway_id         = null
+    core_network_arn           = null
+    destination_prefix_list_id = null
+    egress_only_gateway_id     = null
+    gateway_id                 = null
+    ipv6_cidr_block            = null
+    local_gateway_id           = null
+    network_interface_id       = null
+    transit_gateway_id         = null
+    vpc_endpoint_id            = null
+    vpc_peering_connection_id  = null
+  }] : []
 }
-
 resource "aws_route_table_association" "private" {
   count          = var.az_count
   subnet_id      = aws_subnet.private[count.index].id
@@ -90,3 +99,6 @@ resource "aws_route_table_association" "private" {
 output "vpc_id" { value = aws_vpc.this.id }
 output "public_subnet_ids" { value = aws_subnet.public[*].id }
 output "private_subnet_ids" { value = aws_subnet.private[*].id }
+# Changes once the private route tables have been updated (default route added or removed).
+# Consumers that need egress at start-up reference this so they are updated after the route exists.
+output "egress_ready" { value = aws_route_table.private[*].id }

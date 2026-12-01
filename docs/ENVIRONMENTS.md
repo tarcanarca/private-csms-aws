@@ -94,6 +94,9 @@ The image is never rebuilt per environment. Environments differ only in configur
 - Adding `prod` means adding `environments/prod` from the same modules. It does not mean forking modules for `prod`.
 - State is local today. The remote state backend is undecided (architecture section 13, item 14; the comment in `environments/dev/versions.tf`). The state key convention in section 5 applies once a backend is chosen.
 
+## Pausing `dev`
+`dev` can be paused to stop hourly costs (ECS, NAT gateway, RDS) and resumed later. See [DEV-PAUSE-RESUME](DEV-PAUSE-RESUME.md).
+
 ## 8. Configuration differences
 
 Only values found in the repository are listed.
@@ -106,7 +109,7 @@ Only values found in the repository are listed.
 | `db_multi_az` | Not applicable | `false` (variable default) | The variable comment says production must set `true` | `environments/dev/variables.tf` |
 | RDS deletion protection and final snapshot | Not applicable | Off, follows `db_multi_az` | On when `db_multi_az` is `true` | `modules/database` |
 | ALB deletion protection | Not applicable | `false` | The module comment says set `true` in prod | `modules/alb` |
-| ECS desired count | Not applicable | Module default `2` | To be decided | `modules/ecs-service` |
+| ECS desired count | Not applicable | `2` (`ecs_desired_count`), `0` when `paused` | To be decided | `environments/dev` |
 | CloudWatch log retention | Not applicable | 30 days | To be decided | `modules/ecs-service` |
 
 ## 9. Deviations

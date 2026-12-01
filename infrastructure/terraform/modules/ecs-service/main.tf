@@ -20,6 +20,11 @@ variable "secrets" {
   type        = map(string)
   default     = {}
 }
+variable "egress_dependency" {
+  description = "Optional value from a network module output. Referencing it makes the service wait for the private-subnet egress route (NAT) before it is created or updated."
+  type        = any
+  default     = null
+}
 variable "target_group_arn" {
   type    = string
   default = null
@@ -143,6 +148,7 @@ resource "aws_ecs_service" "this" {
   deployment_minimum_healthy_percent = 100
   deployment_maximum_percent         = 200
   health_check_grace_period_seconds  = var.target_group_arn == null ? null : 30
+  depends_on                         = [var.egress_dependency]
   deployment_circuit_breaker {
     enable   = true
     rollback = true
