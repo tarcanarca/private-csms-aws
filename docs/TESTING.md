@@ -14,6 +14,7 @@ Related: [DELIVERY](DELIVERY.md) (CI gates and the change workflow), [ENVIRONMEN
 | `tests/protocol` | OCPP 1.6 schema and contract tests (BootNotification, Heartbeat, Authorize, StartTransaction) and vendored schema provenance | `unit` | local, CI | Exists. OCPP 2.0.1 is not covered. |
 | `tests/integration` | Gateway, Control and Event Processor with a real PostgreSQL and ElasticMQ: boot flow across two gateway replicas, connectivity, access and Authorize, StartTransaction recovery, async pipeline (duplicates, ordering, DLQ), read API, and the Phase 2 acceptance test (`phase2-acceptance.test.ts`) | `integration` | local (Compose), CI (service containers) | Exists |
 | `tests/reliability` | Failure paths: commit failure, database down, control service unreachable, response loss after commit, protocol abuse, connection lifecycle and drain | `integration` | local today | Exists (1 file, `failures.test.ts`). Runs against local fakes and fault injection, not against AWS. |
+| `tests/smoke` | Post-deploy smoke test against `dev`: `phase2-dev.ts` runs Boot, Authorize, StatusNotification, StartTransaction, MeterValues, StopTransaction through the public ALB and, when the operator API is reachable, checks the session | none (`npm run smoke:dev`) | `dev` only, by hand | Exists. Verified against a local stack; not yet run against `dev`. |
 | `tests/load` | Connection and session load profiles toward the targets in [RELIABILITY](RELIABILITY.md) | none | `dev` only | Planned. The directory does not exist. |
 | `tests/support` | Shared helpers: `charger.ts` (charger harness), `db.ts` (isolated database per test), `sqs.ts` (queue + DLQ per test file), `faults.ts` (fault-injecting pool and proxies), `stack.ts` | not a test project | used by the layers above | Exists |
 
@@ -33,7 +34,7 @@ Local tests verify application behavior. Cloud tests verify the deployed system 
 | Infrastructure | Docker Compose PostgreSQL and ElasticMQ | Deployed ECS services, ALB, RDS and other AWS resources |
 | Test kinds | Unit, protocol, integration, reliability (fault injection in-process) | Smoke, reliability and load |
 | What it proves | Application logic, protocol conformance, failure handling in code | The deployed system is reachable and wired correctly (networking, IAM, secrets, load balancer, database) and holds up under load |
-| Status | Exists | Planned. No deploy or smoke job exists in CI (see [DELIVERY](DELIVERY.md)). |
+| Status | Exists | Smoke test exists and is run by hand (`npm run smoke:dev`). No deploy-time smoke job, no cloud reliability or load suites (see [DELIVERY](DELIVERY.md)). |
 
 Rules for cloud tests:
 
@@ -68,7 +69,7 @@ npm run db:down
 
 CI runs `typecheck`, `lint`, `test:unit` and `test:integration` in job `node`. The gates and merge rules are in [DELIVERY](DELIVERY.md) and are not repeated here.
 
-There are no scripts for cloud smoke or load tests yet.
+`npm run smoke:dev` runs `tests/smoke/phase2-dev.ts` (needs `SMOKE_WS_URL`; Node with `--experimental-strip-types`). There are no scripts for load tests yet.
 
 ## Property-based testing
 

@@ -65,7 +65,17 @@ Project owner (Phase 2 implementation plan approved 2026-12-02).
 
 `GET /api/v1/sessions` (newest first by `transactionId`, filters `stationId`, `state`, cursor `before`), `GET /api/v1/sessions/:id` (meter readings, `energyWh`, `completeness` `Active` or `Complete`), `GET /api/v1/stations/:id/connectors`. For an active session `energyWh` is the latest phase-less `Energy.Active.Import.Register` reading in Wh or kWh minus `meterStart`, or null.
 
-### Later Phase 2 decisions (recorded here, implemented by later pull requests)
+### I. Infrastructure (PR 5)
+
+1. `modules/queue`: SQS Standard queue and DLQ, SSE-SQS, visibility 60 s, `maxReceiveCount` 5, retention 4 days (DLQ 14 days), 20 s receive wait, DLQ redrive allowed only from its source queue. `dev` instance: `csms-dev-inbound`.
+2. `modules/ecs-service` supports a service without a listener (`container_port = null`: no port mapping, no ingress) and task-role policy statements.
+3. Task roles: gateway `sqs:SendMessage` only; processor `ReceiveMessage`, `DeleteMessage`, `ChangeMessageVisibility`, `GetQueueAttributes`, all on the inbound queue only. Control has no SQS permission.
+4. The processor reaches Control through the internal ALB (ingress from the processor security group) and SQS through the NAT gateway. No SQS VPC endpoint in `dev` (cost).
+5. Secret container `csms-dev/idtag-pepper`; the value is set out of band.
+6. CI builds and publishes three images; `scripts/deploy-dev.sh` and pause/resume cover three services.
+7. This supersedes the "No SQS ... workers" part of ADR 0001 D11.
+
+### K. RFID storage and authorization status (PR 2)
 
 - **RFID storage (PR 2).** Store `HMAC-SHA256(pepper, idTag)` and a masked hint (`****1A2B`). The pepper comes from `IDTAG_PEPPER` (secret `csms-<env>/idtag-pepper`, at least 32 bytes). Raw tags are never logged or returned.
 - **Authorization (PR 2).** `Accepted` or `Invalid` only. Unknown, blocked, and tags of a deactivated driver return `Invalid` (see F1).

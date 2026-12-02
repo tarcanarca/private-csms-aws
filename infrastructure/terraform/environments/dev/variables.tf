@@ -26,6 +26,10 @@ variable "control_image" {
   description = "ECR image URI for Charging Control."
   type        = string
 }
+variable "processor_image" {
+  description = "ECR image URI for the Charging Event Processor. Seeds the first task definition only (ADR 0005)."
+  type        = string
+}
 variable "station_ingress_cidrs" {
   description = "CIDRs allowed to open station WebSockets. Defaults open because the station network is undecided."
   type        = list(string)
