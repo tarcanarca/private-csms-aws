@@ -87,3 +87,23 @@ describe('Authorize (OCA 1.6 schema)', () => {
     expect(code(() => assertValidResponsePayload('Authorize', {}))).toBe('InternalError');
   });
 });
+
+describe('StartTransaction (OCA 1.6 schema)', () => {
+  const ok = { connectorId: 1, idTag: 'TAG', meterStart: 0, timestamp: '2026-12-02T10:00:00Z' };
+  it('accepts the minimal payload and an optional reservationId', () => {
+    expect(code(() => validateRequestPayload('StartTransaction', ok))).toBeUndefined();
+    expect(code(() => validateRequestPayload('StartTransaction', { ...ok, reservationId: 7 }))).toBeUndefined();
+  });
+  it.each([
+    ['missing meterStart', { connectorId: 1, idTag: 'T', timestamp: ok.timestamp }, 'OccurenceConstraintViolation'],
+    ['connectorId not an integer', { ...ok, connectorId: 1.5 }, 'TypeConstraintViolation'],
+    ['bad timestamp', { ...ok, timestamp: 'today' }, 'PropertyConstraintViolation'],
+    ['idTag too long', { ...ok, idTag: 'x'.repeat(21) }, 'PropertyConstraintViolation'],
+  ])('rejects: %s', (_n, payload, expected) => {
+    expect(code(() => validateRequestPayload('StartTransaction', payload))).toBe(expected);
+  });
+  it('response self-check requires transactionId and idTagInfo', () => {
+    expect(code(() => assertValidResponsePayload('StartTransaction', { transactionId: 1, idTagInfo: { status: 'Invalid' } }))).toBeUndefined();
+    expect(code(() => assertValidResponsePayload('StartTransaction', { idTagInfo: { status: 'Accepted' } }))).toBe('InternalError');
+  });
+});

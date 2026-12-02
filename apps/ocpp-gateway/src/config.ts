@@ -5,6 +5,7 @@ export interface GatewayConfig {
   authTimeoutMs: number;
   bootTimeoutMs: number;
   authorizeTimeoutMs: number;
+  startTransactionTimeoutMs: number;
   connectivityTimeoutMs: number;
   /** Minimum gap between 'heartbeat' reports for one connection. */
   connectivityThrottleMs: number;
@@ -36,6 +37,7 @@ export function loadConfig(env: NodeJS.ProcessEnv = process.env): GatewayConfig 
     authTimeoutMs: int(env, 'AUTH_TIMEOUT_MS', 3_000),
     bootTimeoutMs: int(env, 'BOOT_TIMEOUT_MS', 5_000),
     authorizeTimeoutMs: int(env, 'AUTHORIZE_TIMEOUT_MS', 5_000),
+    startTransactionTimeoutMs: int(env, 'START_TRANSACTION_TIMEOUT_MS', 5_000),
     connectivityTimeoutMs: int(env, 'CONNECTIVITY_TIMEOUT_MS', 2_000),
     connectivityThrottleMs: int(env, 'CONNECTIVITY_THROTTLE_MS', 60_000),
     requireForwardedHttps: env['REQUIRE_FORWARDED_HTTPS'] === 'true',

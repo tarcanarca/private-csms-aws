@@ -11,6 +11,9 @@
       "path": "packages/domain/access"
     },
     {
+      "path": "packages/domain/sessions"
+    },
+    {
       "path": "packages/ocpp-1.6"
     },
     {

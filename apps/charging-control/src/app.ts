@@ -7,6 +7,7 @@ import {
   CreateDriverRequestSchema,
   CreateStationRequestSchema,
   EnrolTagRequestSchema,
+  StartTransactionRequestSchema,
   StationIdSchema,
   VersionedRequestSchema,
 } from '@csms/contracts';
@@ -18,11 +19,12 @@ import {
 } from '@csms/domain-access';
 import type { Logger } from '@csms/observability';
 import { StationAlreadyExistsError } from '@csms/domain-stations';
-import { PgAccessRepository, PgStationRepository, type Pool } from '@csms/persistence';
+import { PgAccessRepository, PgSessionRepository, PgStationRepository, type Pool } from '@csms/persistence';
 import Fastify, { type FastifyBaseLogger, type FastifyInstance } from 'fastify';
 import { ZodError, z } from 'zod';
 import type { ControlConfig } from './config.js';
 import { AccessService } from './access-service.js';
+import { SessionService } from './session-service.js';
 import { StationService } from './station-service.js';
 
 function tokenMatches(header: string | undefined, expected: string): boolean {
@@ -52,6 +54,7 @@ export function buildApp(deps: {
   const { pool, config, logger } = deps;
   const service = new StationService(new PgStationRepository(pool), config.policy, deps.clock);
   const access = new AccessService(new PgAccessRepository(pool), new IdTagHasher(config.idTagPepper));
+  const sessions = new SessionService(new PgSessionRepository(pool), access);
   const app = Fastify({ loggerInstance: logger as unknown as FastifyBaseLogger, bodyLimit: 64 * 1024 });
 
   app.addHook('onRequest', async (req, reply) => {
@@ -126,6 +129,11 @@ export function buildApp(deps: {
   app.post('/internal/ocpp/authorize', async (req) => {
     const body = AuthorizeRequestSchema.parse(req.body);
     return access.authorize(body);
+  });
+
+  app.post('/internal/ocpp/start-transaction', async (req) => {
+    const body = StartTransactionRequestSchema.parse(req.body);
+    return sessions.startTransaction(body);
   });
 
   // ----- Operator API -----

@@ -17,7 +17,7 @@ taken for the first slice, and what would change it.
 | A4 | OCPP 1.6 vs 2.0.1 error codes differ (`FormationViolation`/`FormatViolation`, `OccurenceConstraintViolation` spelling). | Error codes live in `packages/ocpp-1.6`. A future `packages/ocpp-2.0.1` has its own table; no shared enum. |
 | A5 | "Business denial is a normal CALLRESULT": what is denial for Boot? | Unknown station: `Rejected`. Known with registration `Pending`/`Rejected`: that status. Dependency failure/timeout: CALLERROR `InternalError`. |
 | A6 | Section 6: schema names "to finalize". | `station` now; `access`, `session`, `operation`, `messaging` created by the phase that first needs them. `public.schema_migrations` tracks migrations. |
-| A7 | Section 3.4 says the coordinator may touch outbox tables directly while others must use APIs. | Not exercised in Phase 1. Unchanged; revisit in Phase 2 when the outbox lands. |
+| A7 | Section 3.4 says the coordinator may touch outbox tables directly while others must use APIs. | Not exercised in Phase 1. Unchanged; revisit in Phase 2 when the outbox lands. Resolved by [ADR 0006](0006-phase-2-authorized-session.md) (S7). |
 
 ## Decisions
 

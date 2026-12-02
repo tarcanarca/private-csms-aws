@@ -17,6 +17,7 @@ export function gatewayConfig(over: Partial<GatewayConfig> & { controlBaseUrl: s
     authTimeoutMs: 2_000,
     bootTimeoutMs: 2_000,
     authorizeTimeoutMs: 2_000,
+    startTransactionTimeoutMs: 2_000,
     connectivityTimeoutMs: 2_000,
     connectivityThrottleMs: 60_000,
     requireForwardedHttps: false,
@@ -57,6 +58,7 @@ export async function startGateway(
     authMs: config.authTimeoutMs,
     bootMs: config.bootTimeoutMs,
     authorizeMs: config.authorizeTimeoutMs,
+    startTransactionMs: config.startTransactionTimeoutMs,
   });
   const server = new GatewayServer(
     config,

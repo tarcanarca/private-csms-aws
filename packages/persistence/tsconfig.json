@@ -21,6 +21,9 @@
     },
     {
       "path": "../domain/access"
+    },
+    {
+      "path": "../domain/sessions"
     }
   ]
 }

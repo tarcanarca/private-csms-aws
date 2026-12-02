@@ -19,6 +19,7 @@
     "fastify": "^5.2.0",
     "zod": "^3.24.0",
     "pg": "^8.13.0",
-    "@csms/domain-access": "*"
+    "@csms/domain-access": "*",
+    "@csms/domain-sessions": "*"
   }
 }
