@@ -13,6 +13,13 @@ export class AccessService {
     private readonly hasher: IdTagHasher,
   ) {}
 
+  /** Hash, mask and decide a tag in one step (used by StartTransaction). */
+  async resolveTag(idTag: string): Promise<{ hash: string; hint: string; status: AuthorizeDecision['status'] }> {
+    const hash = this.hasher.hash(idTag);
+    const tag = await this.repo.findTagForAuthorization(hash);
+    return { hash, hint: maskIdTag(idTag), status: decideAuthorization(tag) };
+  }
+
   /** Read-only: Authorize has no side effects, so a retried request needs no idempotency record. */
   async authorize(req: Pick<AuthorizeRequest, 'idTag'>): Promise<AuthorizeDecision> {
     const tag = await this.repo.findTagForAuthorization(this.hasher.hash(req.idTag));

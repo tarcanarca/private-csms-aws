@@ -43,10 +43,13 @@ export function faultyPool(real: Pool): { pool: Pool; faults: PoolFaults } {
 }
 
 /**
- * A forwarding HTTP proxy that delays the response of /internal/ocpp/boot AFTER Control
+ * A forwarding HTTP proxy that delays the response of the given paths (default boot) AFTER Control
  * has handled it. This reproduces "commit succeeded, response lost/late".
  */
-export async function delayingProxy(targetUrl: string): Promise<{ url: string; setDelayMs(n: number): void; close(): Promise<void> }> {
+export async function delayingProxy(
+  targetUrl: string,
+  delayedPaths: readonly string[] = ['/internal/ocpp/boot'],
+): Promise<{ url: string; setDelayMs(n: number): void; close(): Promise<void> }> {
   let delayMs = 0;
   const server = http.createServer((req, res) => {
     const chunks: Buffer[] = [];
@@ -59,7 +62,7 @@ export async function delayingProxy(targetUrl: string): Promise<{ url: string; s
           ...(req.method === 'POST' && { body: Buffer.concat(chunks) }),
         });
         const body = await upstream.text();
-        if (req.url === '/internal/ocpp/boot' && delayMs > 0) await new Promise((r) => setTimeout(r, delayMs));
+        if (delayedPaths.includes(req.url ?? '') && delayMs > 0) await new Promise((r) => setTimeout(r, delayMs));
         res.writeHead(upstream.status, { 'content-type': 'application/json' }).end(body);
       })();
     });

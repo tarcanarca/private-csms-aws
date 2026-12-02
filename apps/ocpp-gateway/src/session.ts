@@ -11,15 +11,18 @@ import {
   ErrorCode,
   fromAuthorizeDecision,
   fromBootDecision,
+  fromStartTransactionDecision,
   OcppCallError,
   parseFrame,
   serializeCallError,
   serializeCallResult,
   toCanonicalAuthorize,
   toCanonicalBoot,
+  toCanonicalStartTransaction,
   validateRequestPayload,
   type AuthorizeRequest16,
   type BootNotificationRequest16,
+  type StartTransactionRequest16,
   type SupportedAction,
 } from '@csms/ocpp-1.6';
 import { ControlUnavailableError, type ControlPort } from './control-client.js';
@@ -95,6 +98,15 @@ export class Ocpp16Session {
         // Sync, read-only decision. Control failure or timeout becomes CALLERROR InternalError.
         const decision = await this.opts.control.authorize(toCanonicalAuthorize(ctx, payload as AuthorizeRequest16));
         return fromAuthorizeDecision(decision);
+      }
+      case 'StartTransaction': {
+        // Sync contract: the transactionId exists only after Control committed the session.
+        // A resend after a lost reply returns the same transactionId (natural key, ADR 0006).
+        const request = toCanonicalStartTransaction(
+          { ...ctx, receivedAt: this.clock() },
+          payload as StartTransactionRequest16,
+        );
+        return fromStartTransactionDecision(await this.opts.control.startTransaction(request));
       }
       case 'Heartbeat':
         // Gateway-local: no domain round trip.

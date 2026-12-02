@@ -15,6 +15,7 @@
     "@csms/contracts": "*",
     "@csms/domain-stations": "*",
     "pg": "^8.13.0",
-    "@csms/domain-access": "*"
+    "@csms/domain-access": "*",
+    "@csms/domain-sessions": "*"
   }
 }

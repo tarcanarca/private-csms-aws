@@ -90,6 +90,30 @@ export type AuthorizeRequest = z.infer<typeof AuthorizeRequestSchema>;
 export const AuthorizeDecisionSchema = z.object({ status: AuthorizationStatusSchema });
 export type AuthorizeDecision = z.infer<typeof AuthorizeDecisionSchema>;
 
+// ---------- Gateway -> Control: StartTransaction (POST /internal/ocpp/start-transaction) ----------
+
+export const StartTransactionRequestSchema = z.object({
+  stationId: StationIdSchema,
+  ocppVersion: OcppVersionSchema,
+  connectionId: z.string().uuid(),
+  ocppMessageId: z.string().min(1).max(36),
+  receivedAt: z.string().datetime(),
+  connectorId: z.number().int().min(1),
+  /** Raw tag. Control hashes it immediately; it is never stored, logged or returned. */
+  idTag: IdTagSchema,
+  meterStartWh: z.number().int().min(0),
+  /** Station clock at transaction start. Part of the natural key. */
+  timestamp: z.string().datetime({ offset: true }),
+  reservationId: z.number().int().optional(),
+});
+export type StartTransactionRequest = z.infer<typeof StartTransactionRequestSchema>;
+
+export const StartTransactionDecisionSchema = z.object({
+  transactionId: z.number().int(),
+  authorizationStatus: AuthorizationStatusSchema,
+});
+export type StartTransactionDecision = z.infer<typeof StartTransactionDecisionSchema>;
+
 // ---------- Operator API ----------
 
 export const CreateStationRequestSchema = z.object({
