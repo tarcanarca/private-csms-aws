@@ -3,7 +3,8 @@
  * input is a raw frame, output is the raw reply frame (or null). Business
  * decisions are delegated to ControlPort.
  */
-import type { RegistrationStatus } from '@csms/contracts';
+import { InboundEventEnvelopeSchema, type InboundEventEnvelope, type RegistrationStatus } from '@csms/contracts';
+import { PublishUnavailableError, type InboundPublisher } from '@csms/messaging';
 import type { Logger } from '@csms/observability';
 import {
   assertSupportedAction,
@@ -19,10 +20,16 @@ import {
   toCanonicalAuthorize,
   toCanonicalBoot,
   toCanonicalStartTransaction,
+  toMeterValuesEnvelope,
+  toStatusNotificationEnvelope,
+  toStopTransactionEnvelope,
   validateRequestPayload,
   type AuthorizeRequest16,
   type BootNotificationRequest16,
   type StartTransactionRequest16,
+  type MeterValuesRequest16,
+  type StatusNotificationRequest16,
+  type StopTransactionRequest16,
   type SupportedAction,
 } from '@csms/ocpp-1.6';
 import { ControlUnavailableError, type ControlPort } from './control-client.js';
@@ -31,6 +38,8 @@ export interface SessionOptions {
   stationId: string;
   connectionId: string;
   control: ControlPort;
+  /** Durable queue for async messages (enqueue-before-ack). */
+  publisher: InboundPublisher;
   logger: Logger;
   clock?: () => Date;
 }
@@ -108,15 +117,44 @@ export class Ocpp16Session {
         );
         return fromStartTransactionDecision(await this.opts.control.startTransaction(request));
       }
+      case 'StatusNotification':
+        await this.enqueue(toStatusNotificationEnvelope({ ...ctx, receivedAt: this.clock() }, payload as StatusNotificationRequest16));
+        return {};
+      case 'MeterValues':
+        await this.enqueue(toMeterValuesEnvelope({ ...ctx, receivedAt: this.clock() }, payload as MeterValuesRequest16));
+        return {};
+      case 'StopTransaction':
+        await this.enqueue(toStopTransactionEnvelope({ ...ctx, receivedAt: this.clock() }, payload as StopTransactionRequest16));
+        // idTagInfo is optional in the 1.6 response and omitted: the stop is processed asynchronously (ADR 0006).
+        return {};
       case 'Heartbeat':
         // Gateway-local: no domain round trip.
         return { currentTime: this.clock().toISOString() };
     }
   }
 
+  /**
+   * Async contract: the station is acknowledged only after SQS accepted the event.
+   * Events that pass the OCPP schema but exceed platform limits are refused here, not dead-lettered later.
+   */
+  private async enqueue(envelope: InboundEventEnvelope): Promise<void> {
+    const checked = InboundEventEnvelopeSchema.safeParse(envelope);
+    if (!checked.success) {
+      throw new OcppCallError(
+        ErrorCode.PropertyConstraintViolation,
+        checked.error.issues.map((i) => `/${i.path.slice(1).join('/')} ${i.message}`).join('; ').slice(0, 255),
+      );
+    }
+    await this.opts.publisher.publish(checked.data);
+  }
+
   private toCallError(id: string, action: string, err: unknown): string {
     if (err instanceof OcppCallError) {
       return serializeCallError(id, err.code, err.description, err.details);
+    }
+    if (err instanceof PublishUnavailableError) {
+      this.opts.logger.warn({ stationId: this.opts.stationId, action, err: err.message }, 'inbound queue unavailable');
+      return serializeCallError(id, ErrorCode.InternalError, 'Temporarily unable to process request');
     }
     if (err instanceof ControlUnavailableError) {
       this.opts.logger.warn({ stationId: this.opts.stationId, action, err: err.message }, 'control unavailable');

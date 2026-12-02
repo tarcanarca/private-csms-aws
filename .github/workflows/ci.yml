@@ -14,6 +14,13 @@ jobs:
         ports: ["5433:5432"]
         options: >-
           --health-cmd "pg_isready -U csms" --health-interval 2s --health-timeout 3s --health-retries 30
+      elasticmq:
+        # Local SQS emulator for the async pipeline tests (same image as docker-compose.yml).
+        image: softwaremill/elasticmq-native:1.6.11
+        ports: ["9324:9324"]
+        options: >-
+          --health-cmd "wget -q -O- 'http://localhost:9324/?Action=ListQueues' >/dev/null || exit 1"
+          --health-interval 2s --health-timeout 3s --health-retries 30
     steps:
       - uses: actions/checkout@v4
       - uses: actions/setup-node@v4

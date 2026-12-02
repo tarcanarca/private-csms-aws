@@ -17,6 +17,9 @@
       "path": "packages/ocpp-1.6"
     },
     {
+      "path": "packages/messaging"
+    },
+    {
       "path": "packages/observability"
     },
     {
@@ -27,6 +30,9 @@
     },
     {
       "path": "apps/ocpp-gateway"
+    },
+    {
+      "path": "apps/charging-event-processor"
     }
   ]
 }

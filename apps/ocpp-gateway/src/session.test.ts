@@ -1,4 +1,5 @@
-import type { AuthorizeRequest, BootDecision, BootRequest, StartTransactionRequest } from '@csms/contracts';
+import type { AuthorizeRequest, BootDecision, BootRequest, InboundEventEnvelope, StartTransactionRequest } from '@csms/contracts';
+import { PublishUnavailableError, type InboundPublisher } from '@csms/messaging';
 import { createLogger } from '@csms/observability';
 import { describe, expect, it, vi } from 'vitest';
 import { ControlUnavailableError, type ControlPort } from './control-client.js';
@@ -7,7 +8,8 @@ import { Ocpp16Session } from './session.js';
 const NOW = new Date('2026-11-19T10:00:00.000Z');
 const accepted: BootDecision = { status: 'Accepted', intervalSeconds: 300, serverTime: NOW.toISOString() };
 
-function make(overrides: Partial<ControlPort> = {}) {
+function make(overrides: Partial<ControlPort> = {}, publish: InboundPublisher['publish'] = async () => undefined) {
+  const publisher = { publish: vi.fn(publish) };
   const control = {
     authenticate: vi.fn(async () => true),
     boot: vi.fn(async (_r: BootRequest) => accepted),
@@ -19,10 +21,11 @@ function make(overrides: Partial<ControlPort> = {}) {
     stationId: 'CP1',
     connectionId: '11111111-1111-4111-8111-111111111111',
     control,
+    publisher,
     logger: createLogger('test', 'silent'),
     clock: () => NOW,
   });
-  return { control, session };
+  return { control, session, publisher };
 }
 const call = (id: string, action: string, payload: unknown) => JSON.stringify([2, id, action, payload]);
 const parse = (s: string | null) => JSON.parse(s ?? 'null') as unknown[];
@@ -131,9 +134,42 @@ describe('Ocpp16Session', () => {
     const payload = { connectorId: 1, idTag: 'T', meterStart: 0, timestamp: '2026-12-02T10:00:00Z' };
     expect(parse(await session.handleMessage(call('s', 'StartTransaction', payload))).slice(0, 3)).toEqual([4, 's', 'InternalError']);
   });
+  it('enqueues StatusNotification before acknowledging, with a per-message idempotency key', async () => {
+    const { publisher, session } = make();
+    const reply = parse(await session.handleMessage(call('st1', 'StatusNotification', { connectorId: 1, errorCode: 'NoError', status: 'Available' })));
+    expect(reply).toEqual([3, 'st1', {}]);
+    const env = publisher.publish.mock.calls[0]![0] as InboundEventEnvelope;
+    expect(env).toMatchObject({
+      schemaVersion: 1, eventType: 'StatusNotification', stationId: 'CP1', ocppMessageId: 'st1',
+      idempotencyKey: '1.6:CP1:11111111-1111-4111-8111-111111111111:st1:StatusNotification',
+      payload: { connectorId: 1, status: 'Available', errorCode: 'NoError' },
+    });
+  });
+  it('maps MeterValues and StopTransaction to envelopes; Stop drops the idTag and replies without idTagInfo', async () => {
+    const { publisher, session } = make();
+    const mv = { connectorId: 1, transactionId: 7, meterValue: [{ timestamp: '2026-12-02T10:00:00Z', sampledValue: [{ value: '10' }] }] };
+    expect(parse(await session.handleMessage(call('m', 'MeterValues', mv)))).toEqual([3, 'm', {}]);
+    const stop = { transactionId: 7, meterStop: 2000, timestamp: '2026-12-02T11:00:00Z', idTag: 'RAWSTOPTAG', reason: 'Local' };
+    expect(parse(await session.handleMessage(call('s', 'StopTransaction', stop)))).toEqual([3, 's', {}]);
+    const [m, s] = publisher.publish.mock.calls.map((c) => c[0] as InboundEventEnvelope);
+    expect(m).toMatchObject({ eventType: 'MeterValues', payload: mv });
+    expect(s).toMatchObject({ eventType: 'StopTransaction', payload: { transactionId: 7, meterStopWh: 2000, reason: 'Local' } });
+    expect(JSON.stringify(s)).not.toContain('RAWSTOPTAG');
+  });
+  it('answers InternalError and does not acknowledge when the queue is unavailable', async () => {
+    const { session } = make({}, async () => { throw new PublishUnavailableError('down'); });
+    const reply = parse(await session.handleMessage(call('st', 'StatusNotification', { connectorId: 1, errorCode: 'NoError', status: 'Available' })));
+    expect(reply.slice(0, 3)).toEqual([4, 'st', 'InternalError']);
+  });
+  it('refuses async payloads that pass the OCPP schema but exceed platform limits, without publishing', async () => {
+    const { publisher, session } = make();
+    const mv = { connectorId: 1, meterValue: [{ timestamp: '2026-12-02T10:00:00Z', sampledValue: [{ value: 'x'.repeat(101) }] }] };
+    expect(parse(await session.handleMessage(call('m', 'MeterValues', mv)))[2]).toBe('PropertyConstraintViolation');
+    expect(publisher.publish).not.toHaveBeenCalled();
+  });
   it('distinguishes known-but-unsupported from unknown actions', async () => {
     const { session } = make();
-    expect(parse(await session.handleMessage(call('a', 'StopTransaction', {})))[2]).toBe('NotSupported');
+    expect(parse(await session.handleMessage(call('a', 'DataTransfer', { vendorId: 'x' })))[2]).toBe('NotSupported');
     expect(parse(await session.handleMessage(call('a', 'Teleport', {})))[2]).toBe('NotImplemented');
   });
 

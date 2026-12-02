@@ -1,0 +1,41 @@
+import { SendMessageCommand, type SQSClient } from '@aws-sdk/client-sqs';
+import type { InboundEventEnvelope } from '@csms/contracts';
+
+/** Port the gateway uses to hand an async OCPP message to the durable queue. */
+export interface InboundPublisher {
+  /** Resolves only after SQS accepted the message. Throws PublishUnavailableError otherwise. */
+  publish(envelope: InboundEventEnvelope): Promise<void>;
+}
+
+export class PublishUnavailableError extends Error {
+  constructor(message: string, options?: ErrorOptions) {
+    super(message, options);
+    this.name = 'PublishUnavailableError';
+  }
+}
+
+export class SqsInboundPublisher implements InboundPublisher {
+  constructor(
+    private readonly client: SQSClient,
+    private readonly queueUrl: string,
+    private readonly timeoutMs = 3_000,
+  ) {}
+
+  async publish(envelope: InboundEventEnvelope): Promise<void> {
+    try {
+      await this.client.send(
+        new SendMessageCommand({
+          QueueUrl: this.queueUrl,
+          MessageBody: JSON.stringify(envelope),
+          MessageAttributes: {
+            eventType: { DataType: 'String', StringValue: envelope.eventType },
+            stationId: { DataType: 'String', StringValue: envelope.stationId },
+          },
+        }),
+        { abortSignal: AbortSignal.timeout(this.timeoutMs) },
+      );
+    } catch (err) {
+      throw new PublishUnavailableError(`SQS publish failed: ${(err as Error).message}`, { cause: err });
+    }
+  }
+}

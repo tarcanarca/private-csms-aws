@@ -74,3 +74,32 @@ export async function delayingProxy(
     close: () => new Promise<void>((r) => { server.closeAllConnections(); server.close(() => r()); }),
   };
 }
+
+/** A forwarding HTTP proxy that answers 503 while `down` is set, like an unavailable Control. */
+export async function switchableProxy(targetUrl: string): Promise<{ url: string; setDown(v: boolean): void; hits(): number; close(): Promise<void> }> {
+  let down = false;
+  let hits = 0;
+  const server = http.createServer((req, res) => {
+    const chunks: Buffer[] = [];
+    req.on('data', (c: Buffer) => chunks.push(c));
+    req.on('end', () => {
+      hits++;
+      if (down) return void res.writeHead(503, { 'content-type': 'application/json' }).end('{"error":{"code":"down","message":"down"}}');
+      void (async () => {
+        const upstream = await fetch(targetUrl + (req.url ?? ''), {
+          method: req.method ?? 'GET',
+          headers: { authorization: req.headers.authorization ?? '', 'content-type': 'application/json' },
+          ...(req.method === 'POST' && { body: Buffer.concat(chunks) }),
+        });
+        res.writeHead(upstream.status, { 'content-type': 'application/json' }).end(await upstream.text());
+      })();
+    });
+  });
+  await new Promise<void>((r) => server.listen(0, '127.0.0.1', r));
+  return {
+    url: `http://127.0.0.1:${(server.address() as AddressInfo).port}`,
+    setDown: (v) => void (down = v),
+    hits: () => hits,
+    close: () => new Promise<void>((r) => { server.closeAllConnections(); server.close(() => r()); }),
+  };
+}

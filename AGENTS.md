@@ -1,6 +1,6 @@
 # AGENTS.md
 
-Private-network CPO charging station management system (OCPP 1.6J / 2.0.1) on AWS. Phase 0 and the first Phase 1 slice are built (BootNotification and Heartbeat over a WebSocket gateway, backed by Charging Control and PostgreSQL); the rest of the architecture is not built yet.
+Private-network CPO charging station management system (OCPP 1.6J / 2.0.1) on AWS. Phase 0, the Phase 1 slice (BootNotification, Heartbeat) and Phase 2 (authorized session over OCPP 1.6J: Authorize, StartTransaction, and StatusNotification, MeterValues and StopTransaction through SQS and the Event Processor) are built; Phase 2 is not yet deployed to dev. Phases 3 and later are not built yet.
 
 ## Layout
 
@@ -9,9 +9,13 @@ Details: [docs/architecture.md](docs/architecture.md).
 ```
 apps/ocpp-gateway        WebSocket / OCPP-J adapter (protocol only; no business rules)
 apps/charging-control    Fastify HTTP API; domain modules; owns all DB writes
-packages/contracts       Version-independent DTOs (zod)
+apps/charging-event-processor  SQS consumer: inbound queue -> Control /internal/ocpp/events
+packages/contracts       Version-independent DTOs and event envelopes (zod)
 packages/ocpp-1.6        Frames, error codes, schemas, 1.6 <-> canonical adapters
-packages/domain/stations Pure station rules (no I/O)
+packages/domain/stations Pure station rules and repository port (no I/O)
+packages/domain/access   Drivers, RFID tags, authorization decision, repository port
+packages/domain/sessions Charging sessions, stop/meter/status rules, repository ports
+packages/messaging       SQS publisher port and long-polling consumer (AWS SDK v3)
 packages/persistence     pg pool, transactions, migrator, SQL migrations, repositories
 packages/observability   Structured logger with redaction
 tests/                   protocol, integration, reliability, support
@@ -24,7 +28,7 @@ infrastructure/terraform Skeleton; validated, never applied
 npm run typecheck         # tsc -b plus tests project
 npm run lint              # eslint
 npm run test:unit         # no database needed
-npm run db:up             # start PostgreSQL (docker compose)
+npm run db:up             # start PostgreSQL and ElasticMQ (docker compose)
 npm run test:integration  # needs db:up
 ```
 

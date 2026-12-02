@@ -10,17 +10,18 @@ Related: [DELIVERY](DELIVERY.md) (CI gates and the change workflow), [ENVIRONMEN
 
 | Location | Purpose | Vitest project | Runs where | Status |
 |---|---|---|---|---|
-| `*.test.ts` next to source (`packages/**/src`, `apps/**/src`) | Pure logic and unit behavior | `unit` | local, CI job `node` | Exists (5 files, for example `session.test.ts`, `password.test.ts`) |
-| `tests/protocol` | OCPP 1.6 schema and contract tests (BootNotification, Heartbeat) and vendored schema provenance | `unit` | local, CI | Exists (3 files). OCPP 2.0.1 is not covered. |
-| `tests/integration` | Gateway and control service with a real PostgreSQL: boot flow across two gateway replicas, handshake security, HTTP API, migrator, demo station seed | `integration` | local (Compose Postgres), CI (Postgres service container) | Exists (3 files) |
+| `*.test.ts` next to source (`packages/**/src`, `apps/**/src`) | Pure logic and unit behavior, including services against in-memory repository fakes (rule P1) | `unit` | local, CI job `node` | Exists (for example `session.test.ts`, `station-service.test.ts`, `consumer.test.ts`) |
+| `tests/protocol` | OCPP 1.6 schema and contract tests (BootNotification, Heartbeat, Authorize, StartTransaction) and vendored schema provenance | `unit` | local, CI | Exists. OCPP 2.0.1 is not covered. |
+| `tests/integration` | Gateway, Control and Event Processor with a real PostgreSQL and ElasticMQ: boot flow across two gateway replicas, connectivity, access and Authorize, StartTransaction recovery, async pipeline (duplicates, ordering, DLQ), read API, and the Phase 2 acceptance test (`phase2-acceptance.test.ts`) | `integration` | local (Compose), CI (service containers) | Exists |
 | `tests/reliability` | Failure paths: commit failure, database down, control service unreachable, response loss after commit, protocol abuse, connection lifecycle and drain | `integration` | local today | Exists (1 file, `failures.test.ts`). Runs against local fakes and fault injection, not against AWS. |
 | `tests/load` | Connection and session load profiles toward the targets in [RELIABILITY](RELIABILITY.md) | none | `dev` only | Planned. The directory does not exist. |
-| `tests/support` | Shared helpers: `charger.ts` (charger harness), `db.ts` (isolated database per test), `faults.ts`, `stack.ts` | not a test project | used by the layers above | Exists |
+| `tests/support` | Shared helpers: `charger.ts` (charger harness), `db.ts` (isolated database per test), `sqs.ts` (queue + DLQ per test file), `faults.ts` (fault-injecting pool and proxies), `stack.ts` | not a test project | used by the layers above | Exists |
 
 Notes:
 
 - `tests/reliability` runs in the `integration` project, so `npm run test:integration` includes it.
 - `tests/integration` and `tests/reliability` need PostgreSQL. `tests/support/db.ts` fails with an error, and does not skip, when the database is unreachable. It reads `TEST_DATABASE_ADMIN_URL` and defaults to `postgres://csms:csms@localhost:5433/postgres`.
+- The async pipeline tests need ElasticMQ. `tests/support/sqs.ts` fails, and does not skip, when it is unreachable. It reads `TEST_SQS_ENDPOINT` and defaults to `http://127.0.0.1:9324`.
 
 ## Local versus cloud tests
 
@@ -29,7 +30,7 @@ Local tests verify application behavior. Cloud tests verify the deployed system 
 | | Local | Cloud |
 |---|---|---|
 | Environment | `local` (see [ENVIRONMENTS](ENVIRONMENTS.md)) | `dev`, after a dev deployment |
-| Infrastructure | Docker Compose PostgreSQL | Deployed ECS services, ALB, RDS and other AWS resources |
+| Infrastructure | Docker Compose PostgreSQL and ElasticMQ | Deployed ECS services, ALB, RDS and other AWS resources |
 | Test kinds | Unit, protocol, integration, reliability (fault injection in-process) | Smoke, reliability and load |
 | What it proves | Application logic, protocol conformance, failure handling in code | The deployed system is reachable and wired correctly (networking, IAM, secrets, load balancer, database) and holds up under load |
 | Status | Exists | Planned. No deploy or smoke job exists in CI (see [DELIVERY](DELIVERY.md)). |
@@ -49,11 +50,11 @@ Scripts from the root `package.json`:
 
 | Command | What it does |
 |---|---|
-| `npm run db:up` | Starts the Compose `postgres` service and waits until it is healthy |
+| `npm run db:up` | Starts the Compose `postgres` and `elasticmq` services and waits until they are healthy |
 | `npm run db:down` | Stops the Compose stack |
-| `npm test` | `vitest run`: all projects (`unit` and `integration`). Needs PostgreSQL. |
+| `npm test` | `vitest run`: all projects (`unit` and `integration`). Needs PostgreSQL and ElasticMQ. |
 | `npm run test:unit` | `vitest run --project unit`: source tests and `tests/protocol`. No database needed. |
-| `npm run test:integration` | `vitest run --project integration`: `tests/integration` and `tests/reliability`. Needs PostgreSQL. |
+| `npm run test:integration` | `vitest run --project integration`: `tests/integration` and `tests/reliability`. Needs PostgreSQL and ElasticMQ. |
 | `npm run typecheck` | `tsc -b` plus `tsc -p tests/tsconfig.json` |
 | `npm run lint` | `eslint .` |
 

@@ -1,0 +1,90 @@
+import type { InboundEventEnvelope, InboundEventOutcome } from '@csms/contracts';
+import {
+  ConflictingEventError,
+  UnknownTransactionError,
+  decideStop,
+  payloadHash,
+  sessionEndedEvent,
+  toMeterSamples,
+  type InboundEventRepository,
+  type InboundTx,
+} from '@csms/domain-sessions';
+
+/**
+ * Applies async inbound events. Inbox row, domain effect and outbox row commit in one transaction.
+ * - Same idempotency key + same payload: `duplicate`, no effect.
+ * - Same key + different payload: ConflictingEventError (422, dead-lettered).
+ * - Unknown transaction: UnknownTransactionError (409, retried, then dead-lettered). Nothing is stored.
+ */
+export class InboundEventService {
+  constructor(private readonly repo: InboundEventRepository) {}
+
+  process(e: InboundEventEnvelope): Promise<InboundEventOutcome> {
+    const hash = payloadHash({ eventType: e.eventType, stationId: e.stationId, payload: e.payload });
+    return this.repo.withTransaction(async (tx) => {
+      const claim = await tx.claimInbox(e.idempotencyKey, e.eventType, hash);
+      if (!claim.claimed) {
+        if (claim.payloadHash !== hash) {
+          throw new ConflictingEventError('Idempotency key reused with a different payload');
+        }
+        return 'duplicate';
+      }
+      const outcome = await this.apply(tx, e);
+      await tx.setInboxOutcome(e.idempotencyKey, outcome);
+      return outcome;
+    });
+  }
+
+  private async apply(tx: InboundTx, e: InboundEventEnvelope): Promise<InboundEventOutcome> {
+    switch (e.eventType) {
+      case 'StatusNotification': {
+        const p = e.payload;
+        const applied = await tx.applyConnectorStatus({
+          stationId: e.stationId,
+          connectorId: p.connectorId,
+          status: p.status,
+          errorCode: p.errorCode,
+          info: p.info ?? null,
+          vendorId: p.vendorId ?? null,
+          vendorErrorCode: p.vendorErrorCode ?? null,
+          statusAt: p.timestamp ?? e.receivedAt,
+        });
+        return applied ? 'applied' : 'stale';
+      }
+      case 'MeterValues': {
+        const p = e.payload;
+        // Connector-level readings outside a transaction are not stored in Phase 2.
+        if (p.transactionId === undefined) return 'no_transaction';
+        const session = await tx.findSession(e.stationId, p.transactionId);
+        if (!session) throw new UnknownTransactionError(p.transactionId);
+        const inserted = await tx.insertMeterSamples(session.id, toMeterSamples(p.meterValue));
+        return inserted > 0 ? 'applied' : 'duplicate';
+      }
+      case 'StopTransaction':
+        return this.stop(tx, e);
+    }
+  }
+
+  private async stop(
+    tx: InboundTx,
+    e: Extract<InboundEventEnvelope, { eventType: 'StopTransaction' }>,
+  ): Promise<InboundEventOutcome> {
+    const p = e.payload;
+    const stop = { stoppedAt: new Date(p.timestamp).toISOString(), meterStopWh: p.meterStopWh, reason: p.reason ?? null };
+    // Two attempts: if a concurrent Stop wins the optimistic update (L2), re-read and judge against it.
+    for (let attempt = 0; attempt < 2; attempt++) {
+      const session = await tx.findSession(e.stationId, p.transactionId);
+      if (!session) throw new UnknownTransactionError(p.transactionId);
+      const decision = decideStop(session, p);
+      if (decision === 'conflict') {
+        throw new ConflictingEventError(`Transaction ${p.transactionId} already stopped with different values`);
+      }
+      if (decision === 'apply' && !(await tx.completeSession(session.id, session.rowVersion, stop))) continue;
+      if (p.transactionData) await tx.insertMeterSamples(session.id, toMeterSamples(p.transactionData));
+      if (decision === 'duplicate') return 'duplicate';
+      await tx.appendOutbox(sessionEndedEvent(session, stop));
+      return 'applied';
+    }
+    throw new Error(`Transaction ${p.transactionId} changed concurrently twice`);
+  }
+}

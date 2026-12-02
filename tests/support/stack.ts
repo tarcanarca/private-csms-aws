@@ -2,6 +2,8 @@ import type { AddressInfo } from 'node:net';
 import { buildApp } from '@csms/charging-control';
 import type { Pool } from '@csms/persistence';
 import { createLogger, type Logger } from '@csms/observability';
+import { createEventHandler, HttpControlEventsClient } from '@csms/charging-event-processor';
+import { PublishUnavailableError, QueueConsumer, SqsInboundPublisher, createSqsClient, type InboundPublisher } from '@csms/messaging';
 import { ConnectivityReporter, GatewayServer, HttpControlClient, type GatewayConfig } from '@csms/ocpp-gateway';
 import type { FastifyInstance } from 'fastify';
 
@@ -19,6 +21,10 @@ export function gatewayConfig(over: Partial<GatewayConfig> & { controlBaseUrl: s
     authorizeTimeoutMs: 2_000,
     startTransactionTimeoutMs: 2_000,
     connectivityTimeoutMs: 2_000,
+    inboundQueueUrl: 'http://unused.invalid/queue',
+    awsRegion: 'elasticmq',
+    sqsEndpoint: undefined,
+    publishTimeoutMs: 2_000,
     connectivityThrottleMs: 60_000,
     requireForwardedHttps: false,
     maxPayloadBytes: 64 * 1024,
@@ -50,7 +56,7 @@ export async function startControl(
 export async function startGateway(
   controlBaseUrl: string,
   over: Partial<GatewayConfig> = {},
-  opts: { logger?: Logger } = {},
+  opts: { logger?: Logger; publisher?: InboundPublisher } = {},
 ) {
   const log = opts.logger ?? logger;
   const config = gatewayConfig({ controlBaseUrl, ...over });
@@ -63,12 +69,45 @@ export async function startGateway(
   const server = new GatewayServer(
     config,
     control,
+    opts.publisher ?? NO_QUEUE,
     log,
     () => new Date(),
     new ConnectivityReporter(control, log, { throttleMs: config.connectivityThrottleMs }),
   );
   const port = await server.start();
   return { server, port };
+}
+
+/** Publisher for tests that send no async messages: every publish fails like an unreachable queue. */
+export const NO_QUEUE: InboundPublisher = {
+  publish: () => Promise.reject(new PublishUnavailableError('no queue configured in this test')),
+};
+
+export function sqsPublisher(endpoint: string, queueUrl: string): InboundPublisher {
+  return new SqsInboundPublisher(createSqsClient({ region: 'elasticmq', endpoint }), queueUrl, 2_000);
+}
+
+/** Event Processor wired to a test queue, with short polls and backoff so tests run fast. */
+export function startProcessor(
+  endpoint: string,
+  queueUrl: string,
+  controlBaseUrl: string,
+  over: { backoffBaseSeconds?: number; backoffMaxSeconds?: number; concurrency?: number } = {},
+) {
+  const sqs = createSqsClient({ region: 'elasticmq', endpoint });
+  const consumer = new QueueConsumer(
+    sqs,
+    createEventHandler(new HttpControlEventsClient(controlBaseUrl, INTERNAL_TOKEN, 2_000), logger),
+    logger,
+    { queueUrl, waitTimeSeconds: 1, batchSize: 10, concurrency: over.concurrency ?? 4, backoffBaseSeconds: over.backoffBaseSeconds ?? 1, backoffMaxSeconds: over.backoffMaxSeconds ?? 1 },
+  );
+  consumer.start();
+  return {
+    async stop() {
+      await consumer.stop();
+      sqs.destroy();
+    },
+  };
 }
 
 export function operator(controlUrl: string) {

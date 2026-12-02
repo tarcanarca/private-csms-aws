@@ -114,6 +114,95 @@ export const StartTransactionDecisionSchema = z.object({
 });
 export type StartTransactionDecision = z.infer<typeof StartTransactionDecisionSchema>;
 
+// ---------- Async inbound events: Gateway -> SQS -> Event Processor -> Control ----------
+// The gateway enqueues the canonical event, then acknowledges the station (enqueue-before-ack).
+// Raw idTags are never put on the queue.
+
+export const ConnectorStatusSchema = z.enum([
+  'Available', 'Preparing', 'Charging', 'SuspendedEVSE', 'SuspendedEV', 'Finishing', 'Reserved', 'Unavailable', 'Faulted',
+]);
+export type ConnectorStatus = z.infer<typeof ConnectorStatusSchema>;
+
+export const StatusNotificationEventSchema = z.object({
+  connectorId: z.number().int().min(0),
+  status: ConnectorStatusSchema,
+  errorCode: z.string().min(1).max(50),
+  info: z.string().max(50).optional(),
+  vendorId: z.string().max(255).optional(),
+  vendorErrorCode: z.string().max(50).optional(),
+  /** Station clock; absent in some 1.6 messages, then the gateway receive time is used for ordering. */
+  timestamp: z.string().datetime({ offset: true }).optional(),
+});
+export type StatusNotificationEvent = z.infer<typeof StatusNotificationEventSchema>;
+
+export const SampledValueSchema = z.object({
+  value: z.string().max(100),
+  context: z.string().max(50).optional(),
+  format: z.string().max(20).optional(),
+  measurand: z.string().max(50).optional(),
+  phase: z.string().max(10).optional(),
+  location: z.string().max(10).optional(),
+  unit: z.string().max(20).optional(),
+});
+export type SampledValue = z.infer<typeof SampledValueSchema>;
+
+export const MeterValueSchema = z.object({
+  timestamp: z.string().datetime({ offset: true }),
+  sampledValue: z.array(SampledValueSchema).min(1).max(100),
+});
+export type MeterValue = z.infer<typeof MeterValueSchema>;
+
+export const MeterValuesEventSchema = z.object({
+  connectorId: z.number().int().min(0),
+  transactionId: z.number().int().optional(),
+  meterValue: z.array(MeterValueSchema).min(1).max(100),
+});
+export type MeterValuesEvent = z.infer<typeof MeterValuesEventSchema>;
+
+export const StopTransactionEventSchema = z.object({
+  transactionId: z.number().int(),
+  meterStopWh: z.number().int(),
+  timestamp: z.string().datetime({ offset: true }),
+  reason: z.string().max(30).optional(),
+  transactionData: z.array(MeterValueSchema).max(100).optional(),
+});
+export type StopTransactionEvent = z.infer<typeof StopTransactionEventSchema>;
+
+const envelopeBase = {
+  schemaVersion: z.literal(1),
+  /** `<ocppVersion>:<stationId>:<connectionId>:<ocppMessageId>:<eventType>`; unique per inbound message. */
+  idempotencyKey: z.string().min(1).max(300),
+  stationId: StationIdSchema,
+  ocppVersion: OcppVersionSchema,
+  connectionId: z.string().uuid(),
+  ocppMessageId: z.string().min(1).max(36),
+  receivedAt: z.string().datetime(),
+};
+
+export const InboundEventEnvelopeSchema = z.discriminatedUnion('eventType', [
+  z.object({ ...envelopeBase, eventType: z.literal('StatusNotification'), payload: StatusNotificationEventSchema }),
+  z.object({ ...envelopeBase, eventType: z.literal('MeterValues'), payload: MeterValuesEventSchema }),
+  z.object({ ...envelopeBase, eventType: z.literal('StopTransaction'), payload: StopTransactionEventSchema }),
+]);
+export type InboundEventEnvelope = z.infer<typeof InboundEventEnvelopeSchema>;
+export type InboundEventType = InboundEventEnvelope['eventType'];
+
+export function inboundIdempotencyKey(e: {
+  ocppVersion: OcppVersion;
+  stationId: string;
+  connectionId: string;
+  ocppMessageId: string;
+  eventType: InboundEventType;
+}): string {
+  return `${e.ocppVersion}:${e.stationId}:${e.connectionId}:${e.ocppMessageId}:${e.eventType}`;
+}
+
+/** Control's answer to POST /internal/ocpp/events. */
+export const InboundEventOutcomeSchema = z.enum(['applied', 'duplicate', 'stale', 'no_transaction']);
+export type InboundEventOutcome = z.infer<typeof InboundEventOutcomeSchema>;
+export const InboundEventResultSchema = z.object({ outcome: InboundEventOutcomeSchema });
+export type InboundEventResult = z.infer<typeof InboundEventResultSchema>;
+
 // ---------- Operator API ----------
 
 export const CreateStationRequestSchema = z.object({
@@ -171,6 +260,51 @@ export const DriverViewSchema = z.object({
   createdAt: z.string(),
 });
 export type DriverView = z.infer<typeof DriverViewSchema>;
+
+export const SessionViewSchema = z.object({
+  id: z.string().uuid(),
+  transactionId: z.number().int(),
+  stationId: StationIdSchema,
+  connectorId: z.number().int(),
+  /** Masked tag; the raw tag is never returned. */
+  idTagHint: z.string(),
+  authorizationStatus: AuthorizationStatusSchema,
+  state: z.enum(['Active', 'Completed']),
+  /** `Complete` once the stop is recorded; late meter values may still be added. */
+  completeness: z.enum(['Active', 'Complete']),
+  startedAt: z.string(),
+  stoppedAt: z.string().nullable(),
+  meterStartWh: z.number().int(),
+  meterStopWh: z.number().int().nullable(),
+  /** Completed: meterStop - meterStart. Active: latest energy register reading - meterStart, or null. */
+  energyWh: z.number().int().nullable(),
+  stopReason: z.string().nullable(),
+});
+export type SessionView = z.infer<typeof SessionViewSchema>;
+
+export const MeterReadingViewSchema = z.object({
+  sampledAt: z.string(),
+  measurand: z.string(),
+  phase: z.string().nullable(),
+  location: z.string().nullable(),
+  unit: z.string().nullable(),
+  context: z.string().nullable(),
+  value: z.string(),
+});
+export type MeterReadingView = z.infer<typeof MeterReadingViewSchema>;
+
+export const SessionDetailViewSchema = SessionViewSchema.extend({ meterReadings: z.array(MeterReadingViewSchema) });
+export type SessionDetailView = z.infer<typeof SessionDetailViewSchema>;
+
+export const ConnectorViewSchema = z.object({
+  connectorId: z.number().int(),
+  status: ConnectorStatusSchema.nullable(),
+  errorCode: z.string().nullable(),
+  info: z.string().nullable(),
+  vendorErrorCode: z.string().nullable(),
+  statusAt: z.string().nullable(),
+});
+export type ConnectorView = z.infer<typeof ConnectorViewSchema>;
 
 export const ErrorBodySchema = z.object({
   error: z.object({ code: z.string(), message: z.string() }),
