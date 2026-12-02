@@ -1,5 +1,11 @@
 import {
   AuthenticateStationResponseSchema,
+  AuthorizeDecisionSchema,
+  StartTransactionDecisionSchema,
+  type StartTransactionDecision,
+  type StartTransactionRequest,
+  type AuthorizeDecision,
+  type AuthorizeRequest,
   BootDecisionSchema,
   type BootDecision,
   type BootRequest,
@@ -11,6 +17,8 @@ export interface ControlPort {
   /** Resolves false for bad credentials; throws ControlUnavailableError when no decision could be obtained. */
   authenticate(stationId: string, password: string): Promise<boolean>;
   boot(req: BootRequest): Promise<BootDecision>;
+  authorize(req: AuthorizeRequest): Promise<AuthorizeDecision>;
+  startTransaction(req: StartTransactionRequest): Promise<StartTransactionDecision>;
 }
 
 /** Best-effort reporting of station connectivity. Never part of an OCPP reply. */
@@ -29,7 +37,7 @@ export class HttpControlClient implements ControlPort, ConnectivityPort {
   constructor(
     private readonly baseUrl: string,
     private readonly token: string,
-    private readonly timeouts: { authMs: number; bootMs: number; connectivityMs?: number },
+    private readonly timeouts: { authMs: number; bootMs: number; authorizeMs?: number; startTransactionMs?: number; connectivityMs?: number },
   ) {}
 
   async authenticate(stationId: string, password: string): Promise<boolean> {
@@ -40,6 +48,16 @@ export class HttpControlClient implements ControlPort, ConnectivityPort {
   async boot(req: BootRequest): Promise<BootDecision> {
     const body = await this.post('/internal/ocpp/boot', req, this.timeouts.bootMs);
     return BootDecisionSchema.parse(body);
+  }
+
+  async authorize(req: AuthorizeRequest): Promise<AuthorizeDecision> {
+    const body = await this.post('/internal/ocpp/authorize', req, this.timeouts.authorizeMs ?? 5_000);
+    return AuthorizeDecisionSchema.parse(body);
+  }
+
+  async startTransaction(req: StartTransactionRequest): Promise<StartTransactionDecision> {
+    const body = await this.post('/internal/ocpp/start-transaction', req, this.timeouts.startTransactionMs ?? 5_000);
+    return StartTransactionDecisionSchema.parse(body);
   }
 
   async reportConnectivity(stationId: string, event: ConnectivityEvent): Promise<void> {

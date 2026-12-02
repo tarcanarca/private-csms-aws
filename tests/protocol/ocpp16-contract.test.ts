@@ -66,3 +66,44 @@ describe('Heartbeat', () => {
     expect(code(() => assertValidResponsePayload('Heartbeat', { currentTime: 'now' }))).toBe('InternalError');
   });
 });
+
+describe('Authorize (OCA 1.6 schema)', () => {
+  it('accepts an idTag of up to 20 characters', () => {
+    expect(code(() => validateRequestPayload('Authorize', { idTag: 'a'.repeat(20) }))).toBeUndefined();
+  });
+  it.each([
+    ['missing idTag', {}, 'OccurenceConstraintViolation'],
+    ['idTag not a string', { idTag: 1 }, 'TypeConstraintViolation'],
+    ['idTag too long (21)', { idTag: 'a'.repeat(21) }, 'PropertyConstraintViolation'],
+    ['unknown property', { idTag: 'a', extra: 1 }, 'PropertyConstraintViolation'],
+  ])('rejects: %s', (_n, payload, expected) => {
+    expect(code(() => validateRequestPayload('Authorize', payload))).toBe(expected);
+  });
+  it('response self-check accepts Accepted and Invalid and flags bad payloads', () => {
+    for (const status of ['Accepted', 'Invalid']) {
+      expect(code(() => assertValidResponsePayload('Authorize', { idTagInfo: { status } }))).toBeUndefined();
+    }
+    expect(code(() => assertValidResponsePayload('Authorize', { idTagInfo: { status: 'Maybe' } }))).toBe('InternalError');
+    expect(code(() => assertValidResponsePayload('Authorize', {}))).toBe('InternalError');
+  });
+});
+
+describe('StartTransaction (OCA 1.6 schema)', () => {
+  const ok = { connectorId: 1, idTag: 'TAG', meterStart: 0, timestamp: '2026-12-02T10:00:00Z' };
+  it('accepts the minimal payload and an optional reservationId', () => {
+    expect(code(() => validateRequestPayload('StartTransaction', ok))).toBeUndefined();
+    expect(code(() => validateRequestPayload('StartTransaction', { ...ok, reservationId: 7 }))).toBeUndefined();
+  });
+  it.each([
+    ['missing meterStart', { connectorId: 1, idTag: 'T', timestamp: ok.timestamp }, 'OccurenceConstraintViolation'],
+    ['connectorId not an integer', { ...ok, connectorId: 1.5 }, 'TypeConstraintViolation'],
+    ['bad timestamp', { ...ok, timestamp: 'today' }, 'PropertyConstraintViolation'],
+    ['idTag too long', { ...ok, idTag: 'x'.repeat(21) }, 'PropertyConstraintViolation'],
+  ])('rejects: %s', (_n, payload, expected) => {
+    expect(code(() => validateRequestPayload('StartTransaction', payload))).toBe(expected);
+  });
+  it('response self-check requires transactionId and idTagInfo', () => {
+    expect(code(() => assertValidResponsePayload('StartTransaction', { transactionId: 1, idTagInfo: { status: 'Invalid' } }))).toBeUndefined();
+    expect(code(() => assertValidResponsePayload('StartTransaction', { idTagInfo: { status: 'Accepted' } }))).toBe('InternalError');
+  });
+});

@@ -1,12 +1,13 @@
 import type { AddressInfo } from 'node:net';
 import { buildApp } from '@csms/charging-control';
 import type { Pool } from '@csms/persistence';
-import { createLogger } from '@csms/observability';
+import { createLogger, type Logger } from '@csms/observability';
 import { ConnectivityReporter, GatewayServer, HttpControlClient, type GatewayConfig } from '@csms/ocpp-gateway';
 import type { FastifyInstance } from 'fastify';
 
 export const INTERNAL_TOKEN = 'test-internal-token';
 export const OPERATOR_TOKEN = 'test-operator-token';
+export const TEST_PEPPER = 'test-pepper-0123456789abcdef0123456789';
 const logger = createLogger('test', process.env['TEST_LOG_LEVEL'] ?? 'silent');
 
 export function gatewayConfig(over: Partial<GatewayConfig> & { controlBaseUrl: string }): GatewayConfig {
@@ -15,6 +16,8 @@ export function gatewayConfig(over: Partial<GatewayConfig> & { controlBaseUrl: s
     internalApiToken: INTERNAL_TOKEN,
     authTimeoutMs: 2_000,
     bootTimeoutMs: 2_000,
+    authorizeTimeoutMs: 2_000,
+    startTransactionTimeoutMs: 2_000,
     connectivityTimeoutMs: 2_000,
     connectivityThrottleMs: 60_000,
     requireForwardedHttps: false,
@@ -26,32 +29,43 @@ export function gatewayConfig(over: Partial<GatewayConfig> & { controlBaseUrl: s
   };
 }
 
-export async function startControl(pool: Pool): Promise<{ app: FastifyInstance; url: string }> {
+export async function startControl(
+  pool: Pool,
+  opts: { logger?: Logger } = {},
+): Promise<{ app: FastifyInstance; url: string }> {
   const app = buildApp({
     pool,
-    logger,
+    logger: opts.logger ?? logger,
     config: {
       internalApiToken: INTERNAL_TOKEN,
       operatorApiToken: OPERATOR_TOKEN,
       policy: { heartbeatIntervalSeconds: 300, retryIntervalSeconds: 60 },
+      idTagPepper: TEST_PEPPER,
     },
   });
   await app.listen({ port: 0, host: '127.0.0.1' });
   return { app, url: `http://127.0.0.1:${(app.server.address() as AddressInfo).port}` };
 }
 
-export async function startGateway(controlBaseUrl: string, over: Partial<GatewayConfig> = {}) {
+export async function startGateway(
+  controlBaseUrl: string,
+  over: Partial<GatewayConfig> = {},
+  opts: { logger?: Logger } = {},
+) {
+  const log = opts.logger ?? logger;
   const config = gatewayConfig({ controlBaseUrl, ...over });
   const control = new HttpControlClient(controlBaseUrl, INTERNAL_TOKEN, {
     authMs: config.authTimeoutMs,
     bootMs: config.bootTimeoutMs,
+    authorizeMs: config.authorizeTimeoutMs,
+    startTransactionMs: config.startTransactionTimeoutMs,
   });
   const server = new GatewayServer(
     config,
     control,
-    logger,
+    log,
     () => new Date(),
-    new ConnectivityReporter(control, logger, { throttleMs: config.connectivityThrottleMs }),
+    new ConnectivityReporter(control, log, { throttleMs: config.connectivityThrottleMs }),
   );
   const port = await server.start();
   return { server, port };

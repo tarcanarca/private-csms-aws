@@ -1,5 +1,9 @@
 import Ajv04Module from 'ajv-draft-04';
 import type { ErrorObject, Options, ValidateFunction } from 'ajv';
+import authorizeRequest from './schemas/Authorize.json' with { type: 'json' };
+import authorizeResponse from './schemas/AuthorizeResponse.json' with { type: 'json' };
+import startRequest from './schemas/StartTransaction.json' with { type: 'json' };
+import startResponse from './schemas/StartTransactionResponse.json' with { type: 'json' };
 import bootRequest from './schemas/BootNotification.json' with { type: 'json' };
 import bootResponse from './schemas/BootNotificationResponse.json' with { type: 'json' };
 import heartbeatRequest from './schemas/Heartbeat.json' with { type: 'json' };
@@ -7,17 +11,15 @@ import heartbeatResponse from './schemas/HeartbeatResponse.json' with { type: 'j
 import { ErrorCode, OcppCallError } from './errors.js';
 
 /** Actions this slice supports, with their official OCA JSON schemas (see schemas/SOURCES.md). */
-export const SUPPORTED_ACTIONS = ['BootNotification', 'Heartbeat'] as const;
+export const SUPPORTED_ACTIONS = ['Authorize', 'BootNotification', 'Heartbeat', 'StartTransaction'] as const;
 export type SupportedAction = (typeof SUPPORTED_ACTIONS)[number];
 
 /** Charge-point-initiated 1.6 actions that exist in the spec but are not yet implemented. */
 const KNOWN_UNSUPPORTED = new Set([
-  'Authorize',
   'DataTransfer',
   'DiagnosticsStatusNotification',
   'FirmwareStatusNotification',
   'MeterValues',
-  'StartTransaction',
   'StatusNotification',
   'StopTransaction',
 ]);
@@ -35,10 +37,14 @@ ajv.addFormat('date-time', {
 });
 
 const requestValidators: Record<SupportedAction, ValidateFunction> = {
+  Authorize: ajv.compile(authorizeRequest),
+  StartTransaction: ajv.compile(startRequest),
   BootNotification: ajv.compile(bootRequest),
   Heartbeat: ajv.compile(heartbeatRequest),
 };
 const responseValidators: Record<SupportedAction, ValidateFunction> = {
+  Authorize: ajv.compile(authorizeResponse),
+  StartTransaction: ajv.compile(startResponse),
   BootNotification: ajv.compile(bootResponse),
   Heartbeat: ajv.compile(heartbeatResponse),
 };
