@@ -4,6 +4,9 @@ export interface GatewayConfig {
   internalApiToken: string;
   authTimeoutMs: number;
   bootTimeoutMs: number;
+  connectivityTimeoutMs: number;
+  /** Minimum gap between 'heartbeat' reports for one connection. */
+  connectivityThrottleMs: number;
   /** Basic-auth credentials are only accepted when the ALB reports X-Forwarded-Proto: https. */
   requireForwardedHttps: boolean;
   maxPayloadBytes: number;
@@ -31,6 +34,8 @@ export function loadConfig(env: NodeJS.ProcessEnv = process.env): GatewayConfig 
     internalApiToken,
     authTimeoutMs: int(env, 'AUTH_TIMEOUT_MS', 3_000),
     bootTimeoutMs: int(env, 'BOOT_TIMEOUT_MS', 5_000),
+    connectivityTimeoutMs: int(env, 'CONNECTIVITY_TIMEOUT_MS', 2_000),
+    connectivityThrottleMs: int(env, 'CONNECTIVITY_THROTTLE_MS', 60_000),
     requireForwardedHttps: env['REQUIRE_FORWARDED_HTTPS'] === 'true',
     maxPayloadBytes: int(env, 'MAX_PAYLOAD_BYTES', 64 * 1024),
     maxQueuedCalls: int(env, 'MAX_QUEUED_CALLS', 8),

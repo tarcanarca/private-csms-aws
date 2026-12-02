@@ -446,7 +446,7 @@ flowchart LR
     I["packages/persistence"] -- implements --> P
 ```
 
-Target state; the current code imports persistence functions directly. See [ADR 0003](adr/0003-repository-port.md).
+Implemented: the port lives in `packages/domain/stations`, the PostgreSQL implementation in `packages/persistence`. See [ADR 0003](adr/0003-repository-port.md).
 
 ---
 

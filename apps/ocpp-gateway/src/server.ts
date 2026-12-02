@@ -7,6 +7,7 @@ import { SUBPROTOCOL_16, ErrorCode, serializeCallError } from '@csms/ocpp-1.6';
 import { WebSocketServer, type RawData, type WebSocket } from 'ws';
 import type { GatewayConfig } from './config.js';
 import { ControlUnavailableError, type ControlPort } from './control-client.js';
+import type { ConnectivityReporter } from './connectivity-reporter.js';
 import { Ocpp16Session } from './session.js';
 
 const CLOSE_SUPERSEDED = 4000;
@@ -36,6 +37,7 @@ export class GatewayServer {
     private readonly control: ControlPort,
     private readonly logger: Logger,
     private readonly clock: () => Date = () => new Date(),
+    private readonly connectivity?: ConnectivityReporter,
   ) {
     this.wss = new WebSocketServer({
       noServer: true,
@@ -80,6 +82,9 @@ export class GatewayServer {
     const timeout = new Promise<void>((resolve) => setTimeout(resolve, this.config.drainTimeoutMs).unref());
     await Promise.race([Promise.all(closing), timeout]);
     for (const ws of this.sockets.values()) ws.terminate();
+    // 'close' handlers queue the disconnect reports; let them start, then wait (each is time-bounded).
+    await new Promise<void>((resolve) => setImmediate(resolve));
+    await this.connectivity?.flush();
     this.http.closeAllConnections();
     await new Promise<void>((resolve) => this.http.close(() => resolve()));
   }
@@ -134,6 +139,7 @@ export class GatewayServer {
     this.sockets.set(stationId, ws);
     previous?.close(CLOSE_SUPERSEDED, 'Superseded by a newer connection');
     log.info('station connected');
+    void this.connectivity?.connected(stationId, connectionId);
 
     const session = new Ocpp16Session({ stationId, connectionId, control: this.control, logger: log, clock: this.clock });
     // The protocol allows one in-flight CALL; serialize defensively and bound the backlog.
@@ -146,6 +152,7 @@ export class GatewayServer {
       if (isBinary) return ws.close(1003, 'Binary frames are not supported');
       if (queued >= this.config.maxQueuedCalls) return ws.close(1008, 'Too many outstanding messages');
       queued++;
+      void this.connectivity?.seen(stationId, connectionId);
       const raw = rawToString(data);
       chain = chain
         .then(async () => {
@@ -162,6 +169,7 @@ export class GatewayServer {
     ws.on('close', (code) => {
       if (this.sockets.get(stationId) === ws) this.sockets.delete(stationId);
       log.info({ code }, 'station disconnected');
+      void this.connectivity?.disconnected(stationId, connectionId);
     });
   }
 

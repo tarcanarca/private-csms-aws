@@ -1,12 +1,12 @@
-import type { BootDecision, BootRequest, RegistrationStatus, StationView } from '@csms/contracts';
-import type { Queryable } from './db.js';
-
-export class StationAlreadyExistsError extends Error {
-  constructor(stationId: string) {
-    super(`Station ${stationId} already exists`);
-    this.name = 'StationAlreadyExistsError';
-  }
-}
+import type { BootDecision, BootRequest, ConnectivityEvent, RegistrationStatus } from '@csms/contracts';
+import {
+  StationAlreadyExistsError,
+  type KnownStation,
+  type StationRecord,
+  type StationRepository,
+  type StationTx,
+} from '@csms/domain-stations';
+import { withTransaction, type Pool, type Queryable } from './db.js';
 
 interface StationRow {
   station_id: string;
@@ -19,12 +19,13 @@ interface StationRow {
   last_boot_at: Date | null;
   boot_count: number;
   created_at: Date;
+  last_seen_at: Date | null;
 }
 
 const VIEW_COLUMNS = `station_id, registration_status, vendor, model, serial_number,
-  firmware_version, protocol_version, last_boot_at, boot_count, created_at`;
+  firmware_version, protocol_version, last_boot_at, boot_count, created_at, last_seen_at`;
 
-function toView(r: StationRow): StationView {
+function toView(r: StationRow): StationRecord {
   return {
     stationId: r.station_id,
     registrationStatus: r.registration_status,
@@ -36,6 +37,7 @@ function toView(r: StationRow): StationView {
     lastBootAt: r.last_boot_at?.toISOString() ?? null,
     bootCount: r.boot_count,
     createdAt: r.created_at.toISOString(),
+    lastSeenAt: r.last_seen_at?.toISOString() ?? null,
   };
 }
 
@@ -44,7 +46,7 @@ export async function insertStation(
   stationId: string,
   status: RegistrationStatus,
   credentialHash: string,
-): Promise<StationView> {
+): Promise<StationRecord> {
   try {
     const { rows } = await q.query<StationRow>(
       `INSERT INTO station.station (station_id, registration_status, credential_hash)
@@ -58,7 +60,7 @@ export async function insertStation(
   }
 }
 
-export async function getStation(q: Queryable, stationId: string): Promise<StationView | null> {
+export async function getStation(q: Queryable, stationId: string): Promise<StationRecord | null> {
   const { rows } = await q.query<StationRow>(
     `SELECT ${VIEW_COLUMNS} FROM station.station WHERE station_id = $1`,
     [stationId],
@@ -66,7 +68,7 @@ export async function getStation(q: Queryable, stationId: string): Promise<Stati
   return rows[0] ? toView(rows[0]) : null;
 }
 
-export async function listStations(q: Queryable, limit: number, after?: string): Promise<StationView[]> {
+export async function listStations(q: Queryable, limit: number, after?: string): Promise<StationRecord[]> {
   const { rows } = await q.query<StationRow>(
     `SELECT ${VIEW_COLUMNS} FROM station.station
      WHERE ($1::text IS NULL OR station_id > $1) ORDER BY station_id LIMIT $2`,
@@ -87,7 +89,7 @@ export async function getCredentialHash(q: Queryable, stationId: string): Promis
 export async function lockStation(
   q: Queryable,
   stationId: string,
-): Promise<{ stationId: string; registrationStatus: RegistrationStatus } | null> {
+): Promise<KnownStation | null> {
   const { rows } = await q.query<{ station_id: string; registration_status: RegistrationStatus }>(
     'SELECT station_id, registration_status FROM station.station WHERE station_id = $1 FOR UPDATE',
     [stationId],
@@ -181,4 +183,66 @@ export async function upsertStation(
     [stationId, status, credentialHash],
   );
   return rows[0]!.created ? 'created' : 'updated';
+}
+
+/**
+ * Apply one connectivity report with a single atomic UPDATE (no row lock needed).
+ * - last_seen_at only moves forward (GREATEST), so late or reordered reports cannot rewind it.
+ * - 'connected' replaces the connection unless a newer connect/disconnect was already applied.
+ * - 'disconnected' clears the connection only when it is the one that disconnected, so a stale
+ *   disconnect arriving after a reconnect (possibly via another replica) changes nothing.
+ */
+export async function applyConnectivity(
+  q: Queryable,
+  stationId: string,
+  event: ConnectivityEvent,
+): Promise<boolean> {
+  const { rowCount } = await q.query(
+    `UPDATE station.station SET
+       last_seen_at = GREATEST(COALESCE(last_seen_at, $2::timestamptz), $2::timestamptz),
+       connected_connection_id = CASE
+         WHEN $3 = 'connected' AND (connectivity_changed_at IS NULL OR connectivity_changed_at <= $2::timestamptz)
+           THEN $4::uuid
+         WHEN $3 = 'disconnected' AND connected_connection_id = $4::uuid THEN NULL
+         ELSE connected_connection_id END,
+       connectivity_changed_at = CASE
+         WHEN $3 = 'connected' AND (connectivity_changed_at IS NULL OR connectivity_changed_at <= $2::timestamptz)
+           THEN $2::timestamptz
+         WHEN $3 = 'disconnected' AND connected_connection_id = $4::uuid THEN $2::timestamptz
+         ELSE connectivity_changed_at END,
+       updated_at = now()
+     WHERE station_id = $1`,
+    [stationId, event.at, event.event, event.connectionId],
+  );
+  return (rowCount ?? 0) > 0;
+}
+
+/** PostgreSQL implementation of the station port. */
+export class PgStationRepository implements StationRepository {
+  constructor(private readonly pool: Pool) {}
+
+  withTransaction<T>(work: (tx: StationTx) => Promise<T>): Promise<T> {
+    return withTransaction(this.pool, (q) =>
+      work({
+        lockStation: (id) => lockStation(q, id),
+        findBootDecision: (id, conn, msg) => findBootDecision(q, id, conn, msg),
+        recordBoot: (req, decision) => recordBoot(q, req, decision),
+      }),
+    );
+  }
+  getCredentialHash(stationId: string): Promise<string | null> {
+    return getCredentialHash(this.pool, stationId);
+  }
+  insertStation(stationId: string, status: RegistrationStatus, credentialHash: string): Promise<StationRecord> {
+    return insertStation(this.pool, stationId, status, credentialHash);
+  }
+  getStation(stationId: string): Promise<StationRecord | null> {
+    return getStation(this.pool, stationId);
+  }
+  listStations(limit: number, after?: string): Promise<StationRecord[]> {
+    return listStations(this.pool, limit, after);
+  }
+  recordConnectivity(stationId: string, event: ConnectivityEvent): Promise<boolean> {
+    return applyConnectivity(this.pool, stationId, event);
+  }
 }

@@ -47,3 +47,15 @@ export function decideBoot(
 export function mayHoldConnection(_station: KnownStation): boolean {
   return true;
 }
+
+export * from './ports.js';
+
+/**
+ * A station is online when something was heard from it within twice the heartbeat interval.
+ * A station never seen is offline.
+ */
+export function isOnline(lastSeenAt: string | null, now: Date, policy: StationPolicy): boolean {
+  if (lastSeenAt === null) return false;
+  const ageMs = now.getTime() - new Date(lastSeenAt).getTime();
+  return ageMs <= 2 * policy.heartbeatIntervalSeconds * 1000;
+}

@@ -1,8 +1,8 @@
-import { mkdtemp, writeFile } from 'node:fs/promises';
+import { mkdtemp, readdir, writeFile } from 'node:fs/promises';
 import { tmpdir } from 'node:os';
 import path from 'node:path';
 import { afterAll, beforeAll, describe, expect, it } from 'vitest';
-import { migrate } from '@csms/persistence';
+import { DEFAULT_MIGRATIONS_DIR, migrate } from '@csms/persistence';
 import { createTestDatabase, type TestDatabase } from '../support/db.js';
 
 describe('migrator', () => {
@@ -13,10 +13,11 @@ describe('migrator', () => {
   it('applies migrations once, is idempotent, and tolerates concurrent runners', async () => {
     const runs = await Promise.all([migrate(db.pool), migrate(db.pool), migrate(db.pool)]);
     const appliedCount = runs.reduce((n, r) => n + r.applied.length, 0);
-    expect(appliedCount).toBe(1); // exactly one runner applied 0001; the advisory lock serialized the rest
+    const files = (await readdir(DEFAULT_MIGRATIONS_DIR)).filter((f) => /^\d{4}_.+\.sql$/.test(f)).sort();
+    expect(appliedCount).toBe(files.length); // each file applied exactly once; the advisory lock serialized the runners
     const again = await migrate(db.pool);
     expect(again.applied).toEqual([]);
-    expect(again.alreadyApplied).toEqual(['0001_station_schema.sql']);
+    expect(again.alreadyApplied).toEqual(files);
     const { rows } = await db.pool.query("SELECT to_regclass('station.boot_event') AS t");
     expect(rows[0].t).not.toBeNull();
   });
