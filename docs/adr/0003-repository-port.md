@@ -2,7 +2,7 @@
 
 ## Status
 
-Accepted; implementation pending.
+Accepted; implemented (Phase 2, PR 1).
 
 ## Date
 
@@ -22,7 +22,7 @@ Project owner.
 
 The station service depends on a `StationRepository` port. The domain or application layer owns the interface. `packages/persistence` implements it with PostgreSQL. This is rule P1: application and domain code depend on repository ports, not on database clients.
 
-Illustrative shape (not implemented by this ADR):
+Shape at the time of the decision (the implemented interface is in `packages/domain/stations/src/ports.ts`):
 
 ```typescript
 export interface StationRepository {
@@ -51,12 +51,12 @@ The port refactor is a separate follow-up task. This ADR records the target and 
 
 - Unit tests of `StationService` can use an in-memory fake of `StationRepository` and need no database.
 - There is one more interface to maintain, and the PostgreSQL implementation must stay in step with it.
-- The current code does not match this ADR. `StationService` still imports persistence functions and a `Pool` directly. Until the follow-up refactor lands, the status stays "Accepted; implementation pending".
+- Implemented: `StationService` depends on `StationRepository`; `PgStationRepository` in `packages/persistence` implements it and `buildApp` composes them. Unit tests use an in-memory fake (`apps/charging-control/src/station-service.test.ts`).
 - Integration tests against real PostgreSQL remain necessary for the implementation, in particular for locking behaviour.
 
 ## Open question
 
-Where the interface lives. `packages/domain/stations` is the candidate, since the service already imports from it. The follow-up task decides this and updates this ADR.
+Resolved: the interface lives in `packages/domain/stations` (`ports.ts`).
 
 ## Related
 

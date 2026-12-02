@@ -3,6 +3,7 @@ import {
   BootDecisionSchema,
   type BootDecision,
   type BootRequest,
+  type ConnectivityEvent,
 } from '@csms/contracts';
 
 /** The only way the gateway talks to the domain. Everything else is protocol work. */
@@ -12,6 +13,11 @@ export interface ControlPort {
   boot(req: BootRequest): Promise<BootDecision>;
 }
 
+/** Best-effort reporting of station connectivity. Never part of an OCPP reply. */
+export interface ConnectivityPort {
+  reportConnectivity(stationId: string, event: ConnectivityEvent): Promise<void>;
+}
+
 export class ControlUnavailableError extends Error {
   constructor(message: string, options?: ErrorOptions) {
     super(message, options);
@@ -19,11 +25,11 @@ export class ControlUnavailableError extends Error {
   }
 }
 
-export class HttpControlClient implements ControlPort {
+export class HttpControlClient implements ControlPort, ConnectivityPort {
   constructor(
     private readonly baseUrl: string,
     private readonly token: string,
-    private readonly timeouts: { authMs: number; bootMs: number },
+    private readonly timeouts: { authMs: number; bootMs: number; connectivityMs?: number },
   ) {}
 
   async authenticate(stationId: string, password: string): Promise<boolean> {
@@ -34,6 +40,14 @@ export class HttpControlClient implements ControlPort {
   async boot(req: BootRequest): Promise<BootDecision> {
     const body = await this.post('/internal/ocpp/boot', req, this.timeouts.bootMs);
     return BootDecisionSchema.parse(body);
+  }
+
+  async reportConnectivity(stationId: string, event: ConnectivityEvent): Promise<void> {
+    await this.post(
+      `/internal/stations/${encodeURIComponent(stationId)}/connectivity`,
+      event,
+      this.timeouts.connectivityMs ?? 2_000,
+    );
   }
 
   private async post(path: string, payload: unknown, timeoutMs: number): Promise<unknown> {

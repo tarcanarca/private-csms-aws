@@ -56,6 +56,16 @@ export const BootDecisionSchema = z.object({
 });
 export type BootDecision = z.infer<typeof BootDecisionSchema>;
 
+// ---------- Gateway -> Control: connectivity (POST /internal/stations/:id/connectivity) ----------
+export const ConnectivityEventSchema = z.object({
+  event: z.enum(['connected', 'heartbeat', 'disconnected']),
+  /** Gateway-generated id of the physical WebSocket connection. */
+  connectionId: z.string().uuid(),
+  /** Gateway clock at the time of the event. */
+  at: z.string().datetime(),
+});
+export type ConnectivityEvent = z.infer<typeof ConnectivityEventSchema>;
+
 // ---------- Operator API ----------
 
 export const CreateStationRequestSchema = z.object({
@@ -75,6 +85,10 @@ export const StationViewSchema = z.object({
   lastBootAt: z.string().nullable(),
   bootCount: z.number().int(),
   createdAt: z.string(),
+  /** Last time any gateway reported a sign of life (persisted; survives gateway restarts). */
+  lastSeenAt: z.string().nullable(),
+  /** Derived: last seen within 2 x the heartbeat interval. */
+  online: z.boolean(),
 });
 export type StationView = z.infer<typeof StationViewSchema>;
 

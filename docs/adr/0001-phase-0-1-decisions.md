@@ -12,7 +12,7 @@ taken for the first slice, and what would change it.
 | # | Ambiguity | Resolution |
 |---|---|---|
 | A1 | Phase 1 acceptance says "multiple gateway replicas", but Redis leases are Phase 4. | Phase 1 has no Redis. Replicas share state only through Control/PostgreSQL. Boot and Heartbeat need no cross-instance routing. Integration tests run two gateway instances against one Control. |
-| A2 | Heartbeat is "gateway-local" yet connectivity must not live only in gateway memory (section 5). | Heartbeat is answered locally with no I/O. Persisted connectivity/last-seen is deliberately **not** built yet; it is the first item of the Phase 2 connectivity work. |
+| A2 | Heartbeat is "gateway-local" yet connectivity must not live only in gateway memory (section 5). | Heartbeat is answered locally with no I/O. Persisted connectivity/last-seen is deliberately **not** built yet; it is the first item of the Phase 2 connectivity work. Resolved by [ADR 0006](0006-phase-2-authorized-session.md) (C). |
 | A3 | Is Heartbeat valid before an accepted BootNotification on a socket? A reconnecting station need not re-boot. | Heartbeat is answered unless a BootNotification on **this connection** returned Rejected, in which case `SecurityError`. |
 | A4 | OCPP 1.6 vs 2.0.1 error codes differ (`FormationViolation`/`FormatViolation`, `OccurenceConstraintViolation` spelling). | Error codes live in `packages/ocpp-1.6`. A future `packages/ocpp-2.0.1` has its own table; no shared enum. |
 | A5 | "Business denial is a normal CALLRESULT": what is denial for Boot? | Unknown station: `Rejected`. Known with registration `Pending`/`Rejected`: that status. Dependency failure/timeout: CALLERROR `InternalError`. |

@@ -26,7 +26,6 @@ Source of truth: [DELIVERY.md section 9](../../docs/DELIVERY.md). Update this fi
 
 - Application and domain code depend on repository ports, not on database clients.
 - Rationale: the domain stays independent of the database and can be unit tested with in-memory fakes. See [ADR 0003](../../docs/adr/0003-repository-port.md).
-- Note: the current station service does not yet follow this rule.
 
 ## Environments
 

@@ -2,11 +2,13 @@ import { createHash, timingSafeEqual } from 'node:crypto';
 import {
   AuthenticateStationRequestSchema,
   BootRequestSchema,
+  ConnectivityEventSchema,
   CreateStationRequestSchema,
   StationIdSchema,
 } from '@csms/contracts';
 import type { Logger } from '@csms/observability';
-import { StationAlreadyExistsError, type Pool } from '@csms/persistence';
+import { StationAlreadyExistsError } from '@csms/domain-stations';
+import { PgStationRepository, type Pool } from '@csms/persistence';
 import Fastify, { type FastifyBaseLogger, type FastifyInstance } from 'fastify';
 import { ZodError, z } from 'zod';
 import type { ControlConfig } from './config.js';
@@ -37,7 +39,7 @@ export function buildApp(deps: {
   clock?: () => Date;
 }): FastifyInstance {
   const { pool, config, logger } = deps;
-  const service = new StationService(pool, config.policy, deps.clock);
+  const service = new StationService(new PgStationRepository(pool), config.policy, deps.clock);
   const app = Fastify({ loggerInstance: logger as unknown as FastifyBaseLogger, bodyLimit: 64 * 1024 });
 
   app.addHook('onRequest', async (req, reply) => {
@@ -89,6 +91,15 @@ export function buildApp(deps: {
   app.post('/internal/ocpp/boot', async (req) => {
     const body = BootRequestSchema.parse(req.body);
     return service.boot(body);
+  });
+
+  app.post('/internal/stations/:stationId/connectivity', async (req, reply) => {
+    const { stationId } = z.object({ stationId: StationIdSchema }).parse(req.params);
+    const body = ConnectivityEventSchema.parse(req.body);
+    if (!(await service.recordConnectivity(stationId, body))) {
+      return reply.code(404).send({ error: { code: 'not_found', message: 'Station not found' } });
+    }
+    return { recorded: true };
   });
 
   // ----- Operator API -----

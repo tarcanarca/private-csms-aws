@@ -188,7 +188,7 @@ This section is the source of truth. The condensed copies in `.kiro/steering/` a
 ### P1. Depend on repository ports
 
 - **Rule:** Application and domain code depend on repository ports, not on database clients.
-- **Rationale:** The domain stays independent of the database and can be unit tested with in-memory fakes. See the [repository port ADR](adr/0003-repository-port.md). The current station service does not yet follow this rule.
+- **Rationale:** The domain stays independent of the database and can be unit tested with in-memory fakes. See the [repository port ADR](adr/0003-repository-port.md).
 - **Source requirement:** 8.3
 
 ## 10. Documentation checks

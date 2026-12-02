@@ -2,7 +2,7 @@ import type { AddressInfo } from 'node:net';
 import { buildApp } from '@csms/charging-control';
 import type { Pool } from '@csms/persistence';
 import { createLogger } from '@csms/observability';
-import { GatewayServer, HttpControlClient, type GatewayConfig } from '@csms/ocpp-gateway';
+import { ConnectivityReporter, GatewayServer, HttpControlClient, type GatewayConfig } from '@csms/ocpp-gateway';
 import type { FastifyInstance } from 'fastify';
 
 export const INTERNAL_TOKEN = 'test-internal-token';
@@ -15,6 +15,8 @@ export function gatewayConfig(over: Partial<GatewayConfig> & { controlBaseUrl: s
     internalApiToken: INTERNAL_TOKEN,
     authTimeoutMs: 2_000,
     bootTimeoutMs: 2_000,
+    connectivityTimeoutMs: 2_000,
+    connectivityThrottleMs: 60_000,
     requireForwardedHttps: false,
     maxPayloadBytes: 64 * 1024,
     maxQueuedCalls: 8,
@@ -44,7 +46,13 @@ export async function startGateway(controlBaseUrl: string, over: Partial<Gateway
     authMs: config.authTimeoutMs,
     bootMs: config.bootTimeoutMs,
   });
-  const server = new GatewayServer(config, control, logger);
+  const server = new GatewayServer(
+    config,
+    control,
+    logger,
+    () => new Date(),
+    new ConnectivityReporter(control, logger, { throttleMs: config.connectivityThrottleMs }),
+  );
   const port = await server.start();
   return { server, port };
 }
