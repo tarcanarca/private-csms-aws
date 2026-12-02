@@ -9,6 +9,7 @@ const config = loadConfig();
 const control = new HttpControlClient(config.controlBaseUrl, config.internalApiToken, {
   authMs: config.authTimeoutMs,
   bootMs: config.bootTimeoutMs,
+  authorizeMs: config.authorizeTimeoutMs,
   connectivityMs: config.connectivityTimeoutMs,
 });
 const server = new GatewayServer(

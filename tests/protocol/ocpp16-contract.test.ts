@@ -66,3 +66,24 @@ describe('Heartbeat', () => {
     expect(code(() => assertValidResponsePayload('Heartbeat', { currentTime: 'now' }))).toBe('InternalError');
   });
 });
+
+describe('Authorize (OCA 1.6 schema)', () => {
+  it('accepts an idTag of up to 20 characters', () => {
+    expect(code(() => validateRequestPayload('Authorize', { idTag: 'a'.repeat(20) }))).toBeUndefined();
+  });
+  it.each([
+    ['missing idTag', {}, 'OccurenceConstraintViolation'],
+    ['idTag not a string', { idTag: 1 }, 'TypeConstraintViolation'],
+    ['idTag too long (21)', { idTag: 'a'.repeat(21) }, 'PropertyConstraintViolation'],
+    ['unknown property', { idTag: 'a', extra: 1 }, 'PropertyConstraintViolation'],
+  ])('rejects: %s', (_n, payload, expected) => {
+    expect(code(() => validateRequestPayload('Authorize', payload))).toBe(expected);
+  });
+  it('response self-check accepts Accepted and Invalid and flags bad payloads', () => {
+    for (const status of ['Accepted', 'Invalid']) {
+      expect(code(() => assertValidResponsePayload('Authorize', { idTagInfo: { status } }))).toBeUndefined();
+    }
+    expect(code(() => assertValidResponsePayload('Authorize', { idTagInfo: { status: 'Maybe' } }))).toBe('InternalError');
+    expect(code(() => assertValidResponsePayload('Authorize', {}))).toBe('InternalError');
+  });
+});

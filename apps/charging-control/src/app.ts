@@ -1,17 +1,28 @@
 import { createHash, timingSafeEqual } from 'node:crypto';
 import {
   AuthenticateStationRequestSchema,
+  AuthorizeRequestSchema,
   BootRequestSchema,
   ConnectivityEventSchema,
+  CreateDriverRequestSchema,
   CreateStationRequestSchema,
+  EnrolTagRequestSchema,
   StationIdSchema,
+  VersionedRequestSchema,
 } from '@csms/contracts';
+import {
+  IdTagHasher,
+  NotFoundError,
+  TagAlreadyEnrolledError,
+  VersionConflictError,
+} from '@csms/domain-access';
 import type { Logger } from '@csms/observability';
 import { StationAlreadyExistsError } from '@csms/domain-stations';
-import { PgStationRepository, type Pool } from '@csms/persistence';
+import { PgAccessRepository, PgStationRepository, type Pool } from '@csms/persistence';
 import Fastify, { type FastifyBaseLogger, type FastifyInstance } from 'fastify';
 import { ZodError, z } from 'zod';
 import type { ControlConfig } from './config.js';
+import { AccessService } from './access-service.js';
 import { StationService } from './station-service.js';
 
 function tokenMatches(header: string | undefined, expected: string): boolean {
@@ -34,12 +45,13 @@ function isDependencyFailure(err: unknown): boolean {
 
 export function buildApp(deps: {
   pool: Pool;
-  config: Pick<ControlConfig, 'internalApiToken' | 'operatorApiToken' | 'policy'>;
+  config: Pick<ControlConfig, 'internalApiToken' | 'operatorApiToken' | 'policy' | 'idTagPepper'>;
   logger: Logger;
   clock?: () => Date;
 }): FastifyInstance {
   const { pool, config, logger } = deps;
   const service = new StationService(new PgStationRepository(pool), config.policy, deps.clock);
+  const access = new AccessService(new PgAccessRepository(pool), new IdTagHasher(config.idTagPepper));
   const app = Fastify({ loggerInstance: logger as unknown as FastifyBaseLogger, bodyLimit: 64 * 1024 });
 
   app.addHook('onRequest', async (req, reply) => {
@@ -60,6 +72,15 @@ export function buildApp(deps: {
     }
     if (err instanceof StationAlreadyExistsError) {
       return reply.code(409).send({ error: { code: 'station_exists', message: err.message } });
+    }
+    if (err instanceof TagAlreadyEnrolledError) {
+      return reply.code(409).send({ error: { code: 'tag_exists', message: err.message } });
+    }
+    if (err instanceof VersionConflictError) {
+      return reply.code(409).send({ error: { code: 'version_conflict', message: err.message } });
+    }
+    if (err instanceof NotFoundError) {
+      return reply.code(404).send({ error: { code: 'not_found', message: err.message } });
     }
     const statusCode = (err as { statusCode?: number }).statusCode;
     if (statusCode !== undefined && statusCode >= 400 && statusCode < 500) {
@@ -102,6 +123,11 @@ export function buildApp(deps: {
     return { recorded: true };
   });
 
+  app.post('/internal/ocpp/authorize', async (req) => {
+    const body = AuthorizeRequestSchema.parse(req.body);
+    return access.authorize(body);
+  });
+
   // ----- Operator API -----
   app.post('/api/v1/stations', async (req, reply) => {
     const body = CreateStationRequestSchema.parse(req.body);
@@ -122,6 +148,49 @@ export function buildApp(deps: {
       .object({ limit: z.coerce.number().int().min(1).max(200).default(50), after: StationIdSchema.optional() })
       .parse(req.query);
     return { items: await service.list(q.limit, q.after) };
+  });
+
+  // Drivers and tags. State changes use optimistic row versions (L2): send the rowVersion you last read.
+  const idParam = z.object({ id: z.string().uuid() });
+  const page = z.object({
+    limit: z.coerce.number().int().min(1).max(200).default(50),
+    after: z.string().uuid().optional(),
+  });
+  const notFound = (what: string) => ({ error: { code: 'not_found', message: `${what} not found` } });
+
+  app.post('/api/v1/drivers', async (req, reply) => {
+    const body = CreateDriverRequestSchema.parse(req.body);
+    return reply.code(201).send(await access.createDriver(body.displayName));
+  });
+  app.get('/api/v1/drivers', async (req) => {
+    const q = page.parse(req.query);
+    return { items: await access.listDrivers(q.limit, q.after) };
+  });
+  app.get('/api/v1/drivers/:id', async (req, reply) => {
+    const { id } = idParam.parse(req.params);
+    const driver = await access.getDriver(id);
+    if (!driver) return reply.code(404).send(notFound('Driver'));
+    return { ...driver, tags: await access.listTags(id) };
+  });
+  app.post('/api/v1/drivers/:id/deactivate', async (req) => {
+    const { id } = idParam.parse(req.params);
+    const { rowVersion } = VersionedRequestSchema.parse(req.body);
+    return access.deactivateDriver(id, rowVersion);
+  });
+  app.post('/api/v1/drivers/:id/tags', async (req, reply) => {
+    const { id } = idParam.parse(req.params);
+    const { idTag } = EnrolTagRequestSchema.parse(req.body);
+    return reply.code(201).send(await access.enrolTag(id, idTag));
+  });
+  app.post('/api/v1/tags/:id/block', async (req) => {
+    const { id } = idParam.parse(req.params);
+    const { rowVersion } = VersionedRequestSchema.parse(req.body);
+    return access.setTagBlocked(id, true, rowVersion);
+  });
+  app.post('/api/v1/tags/:id/unblock', async (req) => {
+    const { id } = idParam.parse(req.params);
+    const { rowVersion } = VersionedRequestSchema.parse(req.body);
+    return access.setTagBlocked(id, false, rowVersion);
   });
 
   return app;

@@ -66,6 +66,30 @@ export const ConnectivityEventSchema = z.object({
 });
 export type ConnectivityEvent = z.infer<typeof ConnectivityEventSchema>;
 
+// ---------- Gateway -> Control: authorization (POST /internal/ocpp/authorize) ----------
+
+/** OCPP 1.6 IdToken: at most 20 characters, case-insensitive. */
+export const IdTagSchema = z.string().min(1).max(20);
+
+/**
+ * Phase 2 returns only these two statuses.
+ * FOLLOW-UP(ADR-0006 F1): add Blocked (and Expired) when they are introduced.
+ */
+export const AuthorizationStatusSchema = z.enum(['Accepted', 'Invalid']);
+export type AuthorizationStatus = z.infer<typeof AuthorizationStatusSchema>;
+
+export const AuthorizeRequestSchema = z.object({
+  stationId: StationIdSchema,
+  connectionId: z.string().uuid(),
+  ocppMessageId: z.string().min(1).max(36),
+  /** Raw tag. Control hashes it immediately; it is never stored, logged or returned. */
+  idTag: IdTagSchema,
+});
+export type AuthorizeRequest = z.infer<typeof AuthorizeRequestSchema>;
+
+export const AuthorizeDecisionSchema = z.object({ status: AuthorizationStatusSchema });
+export type AuthorizeDecision = z.infer<typeof AuthorizeDecisionSchema>;
+
 // ---------- Operator API ----------
 
 export const CreateStationRequestSchema = z.object({
@@ -91,6 +115,38 @@ export const StationViewSchema = z.object({
   online: z.boolean(),
 });
 export type StationView = z.infer<typeof StationViewSchema>;
+
+export const CreateDriverRequestSchema = z.object({
+  displayName: z.string().trim().min(1).max(100),
+});
+export type CreateDriverRequest = z.infer<typeof CreateDriverRequestSchema>;
+
+/** Optimistic concurrency (L2): the caller states the row version it last read. */
+export const VersionedRequestSchema = z.object({ rowVersion: z.number().int().min(1) });
+export type VersionedRequest = z.infer<typeof VersionedRequestSchema>;
+
+export const EnrolTagRequestSchema = z.object({ idTag: IdTagSchema });
+export type EnrolTagRequest = z.infer<typeof EnrolTagRequestSchema>;
+
+export const IdTagViewSchema = z.object({
+  id: z.string().uuid(),
+  driverId: z.string().uuid(),
+  /** Masked tag, for example `****1A2B`. The raw tag is never returned. */
+  hint: z.string(),
+  blocked: z.boolean(),
+  rowVersion: z.number().int(),
+  createdAt: z.string(),
+});
+export type IdTagView = z.infer<typeof IdTagViewSchema>;
+
+export const DriverViewSchema = z.object({
+  id: z.string().uuid(),
+  displayName: z.string(),
+  active: z.boolean(),
+  rowVersion: z.number().int(),
+  createdAt: z.string(),
+});
+export type DriverView = z.infer<typeof DriverViewSchema>;
 
 export const ErrorBodySchema = z.object({
   error: z.object({ code: z.string(), message: z.string() }),

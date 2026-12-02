@@ -5,6 +5,7 @@ const src = (p: string) => fileURLToPath(new URL(p, import.meta.url));
 // Tests run against TypeScript sources directly (no build step needed).
 const alias = {
   '@csms/contracts': src('./packages/contracts/src/index.ts'),
+  '@csms/domain-access': src('./packages/domain/access/src/index.ts'),
   '@csms/domain-stations': src('./packages/domain/stations/src/index.ts'),
   '@csms/observability': src('./packages/observability/src/index.ts'),
   '@csms/ocpp-1.6': src('./packages/ocpp-1.6/src/index.ts'),

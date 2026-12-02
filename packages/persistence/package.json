@@ -5,6 +5,16 @@
   "type": "module",
   "main": "dist/index.js",
   "types": "dist/index.d.ts",
-  "exports": { ".": { "types": "./dist/index.d.ts", "default": "./dist/index.js" } },
-  "dependencies": { "@csms/contracts": "*", "@csms/domain-stations": "*", "pg": "^8.13.0" }
+  "exports": {
+    ".": {
+      "types": "./dist/index.d.ts",
+      "default": "./dist/index.js"
+    }
+  },
+  "dependencies": {
+    "@csms/contracts": "*",
+    "@csms/domain-stations": "*",
+    "pg": "^8.13.0",
+    "@csms/domain-access": "*"
+  }
 }

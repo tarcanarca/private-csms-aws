@@ -46,9 +46,10 @@ npm test                       # unit + protocol contract + integration + failur
 npm run test:unit              # no database needed
 
 # run the real processes
-export DATABASE_URL=postgres://csms:csms@localhost:5433/csms INTERNAL_API_TOKEN=dev-internal OPERATOR_API_TOKEN=dev-operator
+export DATABASE_URL=postgres://csms:csms@localhost:5433/csms INTERNAL_API_TOKEN=dev-internal OPERATOR_API_TOKEN=dev-operator \
+  IDTAG_PEPPER=local-dev-pepper-at-least-32-bytes-long
 npm run migrate
-npm run db:seed                # optional: demo stations DEMO-001.. (see "Demo data")
+npm run db:seed                # optional: demo stations DEMO-001.. and demo RFID tags (see "Demo data")
 PORT=8080 node apps/charging-control/dist/main.js &
 CONTROL_BASE_URL=http://127.0.0.1:8080 PORT=9001 node apps/ocpp-gateway/dist/main.js &
 curl -s -XPOST localhost:8080/api/v1/stations -H 'authorization: Bearer dev-operator' \
@@ -66,6 +67,16 @@ curl -s -XPOST localhost:8080/api/v1/stations -H 'authorization: Bearer dev-oper
 | `DEMO-REJECTED` | Rejected | `demo-DEMO-REJECTED` |
 | `DEMO-NOCRED` | Accepted, no credential (cannot authenticate) | none |
 
+It also creates three demo drivers, one RFID tag each:
+
+| idTag | Authorize result |
+|---|---|
+| `DEMOTAG001` | Accepted |
+| `DEMOTAG002` | Invalid (tag blocked) |
+| `DEMOTAG003` | Invalid (driver deactivated) |
+
+Tags are stored only as `HMAC-SHA256(IDTAG_PEPPER, upper(idTag))`, so the seed needs the same `IDTAG_PEPPER` as Control.
+
 The passwords are public, so the script refuses to run unless `SEED_ENVIRONMENT` is `local` or `dev` (`npm run db:seed` defaults it to `local`). In a built container, run `SEED_ENVIRONMENT=dev node apps/charging-control/dist/seed.js` with `DATABASE_URL` set, the same way as `migrate.js`. Never seed `prod`.
 
 Docker: `docker build --build-arg APP=charging-control -t csms/charging-control .` (same for `ocpp-gateway`).
@@ -73,7 +84,7 @@ Terraform (validate only): `cd infrastructure/terraform/environments/dev && terr
 
 ## Configuration
 
-Control: `DATABASE_URL`, `INTERNAL_API_TOKEN`, `OPERATOR_API_TOKEN` (required, must differ), `PORT`, `DB_POOL_MAX`,
+Control: `DATABASE_URL`, `INTERNAL_API_TOKEN`, `OPERATOR_API_TOKEN` (required, must differ), `IDTAG_PEPPER` (required, at least 32 bytes; secret `csms-<env>/idtag-pepper`), `PORT`, `DB_POOL_MAX`,
 `HEARTBEAT_INTERVAL_SECONDS`, `BOOT_RETRY_INTERVAL_SECONDS`.
-Gateway: `CONTROL_BASE_URL`, `INTERNAL_API_TOKEN` (required), `PORT`, `AUTH_TIMEOUT_MS`, `BOOT_TIMEOUT_MS`,
+Gateway: `CONTROL_BASE_URL`, `INTERNAL_API_TOKEN` (required), `PORT`, `AUTH_TIMEOUT_MS`, `BOOT_TIMEOUT_MS`, `AUTHORIZE_TIMEOUT_MS`, `CONNECTIVITY_TIMEOUT_MS`, `CONNECTIVITY_THROTTLE_MS`,
 `REQUIRE_FORWARDED_HTTPS`, `MAX_PAYLOAD_BYTES`, `MAX_QUEUED_CALLS`, `PING_INTERVAL_MS`, `DRAIN_TIMEOUT_MS`.

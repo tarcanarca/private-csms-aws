@@ -30,6 +30,13 @@ Project owner (Phase 2 implementation plan approved 2026-12-02).
 
 `StationRepository` and `StationTx` live in `packages/domain/stations`. `lockStation` is reachable only through `StationTx`; its SQL is unchanged (ADR 0002).
 
+### A. Access and Authorize (PR 2)
+
+1. `packages/domain/access` holds `decideAuthorization` and the `AccessRepository` port. Tables `access.driver` and `access.id_tag`.
+2. Tags are normalized to upper case before hashing, because the OCPP 1.6 IdToken is case-insensitive. The hint shows the last four characters of the normalized tag, or `****` for tags of four characters or fewer.
+3. Block, unblock and deactivate use optimistic `row_version` (L2); a stale version returns 409 `version_conflict`.
+4. Authorize is synchronous and read-only: 5 s gateway timeout, no retry, CALLERROR `InternalError` on failure. After a `Rejected` boot on the connection, every action except BootNotification gets `SecurityError`.
+
 ### Later Phase 2 decisions (recorded here, implemented by later pull requests)
 
 - **RFID storage (PR 2).** Store `HMAC-SHA256(pepper, idTag)` and a masked hint (`****1A2B`). The pepper comes from `IDTAG_PEPPER` (secret `csms-<env>/idtag-pepper`, at least 32 bytes). Raw tags are never logged or returned.

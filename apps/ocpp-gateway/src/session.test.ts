@@ -1,4 +1,4 @@
-import type { BootDecision, BootRequest } from '@csms/contracts';
+import type { AuthorizeRequest, BootDecision, BootRequest } from '@csms/contracts';
 import { createLogger } from '@csms/observability';
 import { describe, expect, it, vi } from 'vitest';
 import { ControlUnavailableError, type ControlPort } from './control-client.js';
@@ -11,8 +11,9 @@ function make(overrides: Partial<ControlPort> = {}) {
   const control = {
     authenticate: vi.fn(async () => true),
     boot: vi.fn(async (_r: BootRequest) => accepted),
+    authorize: vi.fn(async (_r: AuthorizeRequest) => ({ status: 'Accepted' as const })),
     ...overrides,
-  } as ControlPort & { boot: ReturnType<typeof vi.fn> };
+  } as ControlPort & { boot: ReturnType<typeof vi.fn>; authorize: ReturnType<typeof vi.fn> };
   const session = new Ocpp16Session({
     stationId: 'CP1',
     connectionId: '11111111-1111-4111-8111-111111111111',
@@ -80,9 +81,37 @@ describe('Ocpp16Session', () => {
     expect(hb.slice(0, 3)).toEqual([4, 'h', 'SecurityError']);
   });
 
+  it('maps Authorize to the canonical request and the decision to idTagInfo', async () => {
+    const { control, session } = make();
+    const reply = parse(await session.handleMessage(call('a1', 'Authorize', { idTag: 'TAG1' })));
+    expect(reply).toEqual([3, 'a1', { idTagInfo: { status: 'Accepted' } }]);
+    expect(control.authorize).toHaveBeenCalledWith({
+      stationId: 'CP1', connectionId: '11111111-1111-4111-8111-111111111111', ocppMessageId: 'a1', idTag: 'TAG1',
+    });
+  });
+  it('returns Invalid as a normal CALLRESULT', async () => {
+    const { session } = make({ authorize: vi.fn(async () => ({ status: 'Invalid' as const })) });
+    expect(parse(await session.handleMessage(call('a', 'Authorize', { idTag: 'X' })))).toEqual([3, 'a', { idTagInfo: { status: 'Invalid' } }]);
+  });
+  it('returns InternalError for Authorize when Control is unavailable', async () => {
+    const { session } = make({ authorize: vi.fn(async () => { throw new ControlUnavailableError('down'); }) });
+    expect(parse(await session.handleMessage(call('a', 'Authorize', { idTag: 'X' }))).slice(0, 3)).toEqual([4, 'a', 'InternalError']);
+  });
+  it('validates Authorize before calling Control', async () => {
+    const { control, session } = make();
+    expect(parse(await session.handleMessage(call('a', 'Authorize', { idTag: 'x'.repeat(21) })))[2]).toBe('PropertyConstraintViolation');
+    expect(parse(await session.handleMessage(call('b', 'Authorize', {})))[2]).toBe('OccurenceConstraintViolation');
+    expect(control.authorize).not.toHaveBeenCalled();
+  });
+  it('answers Authorize with SecurityError after a Rejected boot on this connection', async () => {
+    const { control, session } = make({ boot: vi.fn(async () => ({ status: 'Rejected', intervalSeconds: 60, serverTime: NOW.toISOString() }) as BootDecision) });
+    await session.handleMessage(call('b', 'BootNotification', { chargePointVendor: 'A', chargePointModel: 'B' }));
+    expect(parse(await session.handleMessage(call('a', 'Authorize', { idTag: 'X' }))).slice(0, 3)).toEqual([4, 'a', 'SecurityError']);
+    expect(control.authorize).not.toHaveBeenCalled();
+  });
   it('distinguishes known-but-unsupported from unknown actions', async () => {
     const { session } = make();
-    expect(parse(await session.handleMessage(call('a', 'Authorize', { idTag: 'x' })))[2]).toBe('NotSupported');
+    expect(parse(await session.handleMessage(call('a', 'StartTransaction', {})))[2]).toBe('NotSupported');
     expect(parse(await session.handleMessage(call('a', 'Teleport', {})))[2]).toBe('NotImplemented');
   });
 

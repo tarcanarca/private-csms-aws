@@ -1,3 +1,4 @@
+import { MIN_PEPPER_BYTES } from '@csms/domain-access';
 import { DEFAULT_STATION_POLICY, type StationPolicy } from '@csms/domain-stations';
 
 export interface ControlConfig {
@@ -7,6 +8,8 @@ export interface ControlConfig {
   operatorApiToken: string;
   policy: StationPolicy;
   dbPoolMax: number;
+  /** Secret key for HMAC of RFID tags (csms-<env>/idtag-pepper). At least 32 bytes. */
+  idTagPepper: string;
 }
 
 function required(env: NodeJS.ProcessEnv, key: string): string {
@@ -29,7 +32,12 @@ export function loadConfig(env: NodeJS.ProcessEnv = process.env): ControlConfig 
   if (internalApiToken === operatorApiToken) {
     throw new Error('INTERNAL_API_TOKEN and OPERATOR_API_TOKEN must differ');
   }
+  const idTagPepper = required(env, 'IDTAG_PEPPER');
+  if (Buffer.byteLength(idTagPepper, 'utf8') < MIN_PEPPER_BYTES) {
+    throw new Error(`IDTAG_PEPPER must be at least ${MIN_PEPPER_BYTES} bytes`);
+  }
   return {
+    idTagPepper,
     port: intFrom(env, 'PORT', 8080),
     databaseUrl: required(env, 'DATABASE_URL'),
     internalApiToken,

@@ -9,13 +9,16 @@ import {
   assertSupportedAction,
   assertValidResponsePayload,
   ErrorCode,
+  fromAuthorizeDecision,
   fromBootDecision,
   OcppCallError,
   parseFrame,
   serializeCallError,
   serializeCallResult,
+  toCanonicalAuthorize,
   toCanonicalBoot,
   validateRequestPayload,
+  type AuthorizeRequest16,
   type BootNotificationRequest16,
   type SupportedAction,
 } from '@csms/ocpp-1.6';
@@ -67,6 +70,11 @@ export class Ocpp16Session {
   }
 
   private async execute(id: string, action: SupportedAction, payload: unknown): Promise<unknown> {
+    // A station told "Rejected" on this connection may only retry BootNotification (ADR 0001 A3).
+    if (action !== 'BootNotification' && this.bootStatus === 'Rejected') {
+      throw new OcppCallError(ErrorCode.SecurityError, 'BootNotification was rejected');
+    }
+    const ctx = { stationId: this.opts.stationId, connectionId: this.opts.connectionId, ocppMessageId: id };
     switch (action) {
       case 'BootNotification': {
         const request = toCanonicalBoot(
@@ -83,11 +91,13 @@ export class Ocpp16Session {
         this.bootStatus = decision.status;
         return fromBootDecision(decision);
       }
+      case 'Authorize': {
+        // Sync, read-only decision. Control failure or timeout becomes CALLERROR InternalError.
+        const decision = await this.opts.control.authorize(toCanonicalAuthorize(ctx, payload as AuthorizeRequest16));
+        return fromAuthorizeDecision(decision);
+      }
       case 'Heartbeat':
-        // Gateway-local: no domain round trip. A station told "Rejected" on this connection must back off.
-        if (this.bootStatus === 'Rejected') {
-          throw new OcppCallError(ErrorCode.SecurityError, 'BootNotification was rejected');
-        }
+        // Gateway-local: no domain round trip.
         return { currentTime: this.clock().toISOString() };
     }
   }
