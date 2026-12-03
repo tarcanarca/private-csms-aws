@@ -4,6 +4,12 @@ import authorizeRequest from './schemas/Authorize.json' with { type: 'json' };
 import authorizeResponse from './schemas/AuthorizeResponse.json' with { type: 'json' };
 import startRequest from './schemas/StartTransaction.json' with { type: 'json' };
 import startResponse from './schemas/StartTransactionResponse.json' with { type: 'json' };
+import statusRequest from './schemas/StatusNotification.json' with { type: 'json' };
+import statusResponse from './schemas/StatusNotificationResponse.json' with { type: 'json' };
+import meterRequest from './schemas/MeterValues.json' with { type: 'json' };
+import meterResponse from './schemas/MeterValuesResponse.json' with { type: 'json' };
+import stopRequest from './schemas/StopTransaction.json' with { type: 'json' };
+import stopResponse from './schemas/StopTransactionResponse.json' with { type: 'json' };
 import bootRequest from './schemas/BootNotification.json' with { type: 'json' };
 import bootResponse from './schemas/BootNotificationResponse.json' with { type: 'json' };
 import heartbeatRequest from './schemas/Heartbeat.json' with { type: 'json' };
@@ -11,7 +17,15 @@ import heartbeatResponse from './schemas/HeartbeatResponse.json' with { type: 'j
 import { ErrorCode, OcppCallError } from './errors.js';
 
 /** Actions this slice supports, with their official OCA JSON schemas (see schemas/SOURCES.md). */
-export const SUPPORTED_ACTIONS = ['Authorize', 'BootNotification', 'Heartbeat', 'StartTransaction'] as const;
+export const SUPPORTED_ACTIONS = [
+  'Authorize',
+  'BootNotification',
+  'Heartbeat',
+  'MeterValues',
+  'StartTransaction',
+  'StatusNotification',
+  'StopTransaction',
+] as const;
 export type SupportedAction = (typeof SUPPORTED_ACTIONS)[number];
 
 /** Charge-point-initiated 1.6 actions that exist in the spec but are not yet implemented. */
@@ -19,9 +33,6 @@ const KNOWN_UNSUPPORTED = new Set([
   'DataTransfer',
   'DiagnosticsStatusNotification',
   'FirmwareStatusNotification',
-  'MeterValues',
-  'StatusNotification',
-  'StopTransaction',
 ]);
 
 // OCA schemas are draft-04; `strict:false` because the official files contain
@@ -39,12 +50,18 @@ ajv.addFormat('date-time', {
 const requestValidators: Record<SupportedAction, ValidateFunction> = {
   Authorize: ajv.compile(authorizeRequest),
   StartTransaction: ajv.compile(startRequest),
+  StatusNotification: ajv.compile(statusRequest),
+  MeterValues: ajv.compile(meterRequest),
+  StopTransaction: ajv.compile(stopRequest),
   BootNotification: ajv.compile(bootRequest),
   Heartbeat: ajv.compile(heartbeatRequest),
 };
 const responseValidators: Record<SupportedAction, ValidateFunction> = {
   Authorize: ajv.compile(authorizeResponse),
   StartTransaction: ajv.compile(startResponse),
+  StatusNotification: ajv.compile(statusResponse),
+  MeterValues: ajv.compile(meterResponse),
+  StopTransaction: ajv.compile(stopResponse),
   BootNotification: ajv.compile(bootResponse),
   Heartbeat: ajv.compile(heartbeatResponse),
 };

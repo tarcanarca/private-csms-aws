@@ -97,9 +97,9 @@ describe('failure paths', () => {
     const { stationId, password } = await newStation();
     const { GatewayServer, HttpControlClient } = await import('@csms/ocpp-gateway');
     const { createLogger } = await import('@csms/observability');
-    const { gatewayConfig } = await import('../support/stack.js');
+    const { gatewayConfig, NO_QUEUE } = await import('../support/stack.js');
     const cfg = gatewayConfig({ controlBaseUrl: control.url });
-    const bad = new GatewayServer(cfg, new HttpControlClient(control.url, 'wrong-token', { authMs: 1000, bootMs: 1000 }), createLogger('t', 'silent'));
+    const bad = new GatewayServer(cfg, new HttpControlClient(control.url, 'wrong-token', { authMs: 1000, bootMs: 1000 }), NO_QUEUE, createLogger('t', 'silent'));
     const port = await bad.start();
     expect(await TestCharger.connectExpectRefusal(port, stationId, password)).toBe(503);
     await bad.stop();

@@ -1,3 +1,4 @@
+import { createSqsClient, SqsInboundPublisher } from '@csms/messaging';
 import { createLogger } from '@csms/observability';
 import { loadConfig } from './config.js';
 import { ConnectivityReporter } from './connectivity-reporter.js';
@@ -13,9 +14,15 @@ const control = new HttpControlClient(config.controlBaseUrl, config.internalApiT
   startTransactionMs: config.startTransactionTimeoutMs,
   connectivityMs: config.connectivityTimeoutMs,
 });
+const publisher = new SqsInboundPublisher(
+  createSqsClient({ region: config.awsRegion, ...(config.sqsEndpoint && { endpoint: config.sqsEndpoint }) }),
+  config.inboundQueueUrl,
+  config.publishTimeoutMs,
+);
 const server = new GatewayServer(
   config,
   control,
+  publisher,
   logger,
   () => new Date(),
   new ConnectivityReporter(control, logger, { throttleMs: config.connectivityThrottleMs }),

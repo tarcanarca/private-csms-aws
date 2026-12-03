@@ -7,6 +7,7 @@ import { SUBPROTOCOL_16, ErrorCode, serializeCallError } from '@csms/ocpp-1.6';
 import { WebSocketServer, type RawData, type WebSocket } from 'ws';
 import type { GatewayConfig } from './config.js';
 import { ControlUnavailableError, type ControlPort } from './control-client.js';
+import type { InboundPublisher } from '@csms/messaging';
 import type { ConnectivityReporter } from './connectivity-reporter.js';
 import { Ocpp16Session } from './session.js';
 
@@ -35,6 +36,7 @@ export class GatewayServer {
   constructor(
     private readonly config: GatewayConfig,
     private readonly control: ControlPort,
+    private readonly publisher: InboundPublisher,
     private readonly logger: Logger,
     private readonly clock: () => Date = () => new Date(),
     private readonly connectivity?: ConnectivityReporter,
@@ -141,7 +143,14 @@ export class GatewayServer {
     log.info('station connected');
     void this.connectivity?.connected(stationId, connectionId);
 
-    const session = new Ocpp16Session({ stationId, connectionId, control: this.control, logger: log, clock: this.clock });
+    const session = new Ocpp16Session({
+      stationId,
+      connectionId,
+      control: this.control,
+      publisher: this.publisher,
+      logger: log,
+      clock: this.clock,
+    });
     // The protocol allows one in-flight CALL; serialize defensively and bound the backlog.
     let chain: Promise<void> = Promise.resolve();
     let queued = 0;

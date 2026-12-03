@@ -4,7 +4,7 @@ import { TestCharger } from '../support/charger.js';
 import { createTestDatabase, type TestDatabase } from '../support/db.js';
 import { createLogger } from '@csms/observability';
 import { ConnectivityReporter, GatewayServer, HttpControlClient } from '@csms/ocpp-gateway';
-import { BOOT_PAYLOAD, INTERNAL_TOKEN, gatewayConfig, operator, startControl, startGateway } from '../support/stack.js';
+import { BOOT_PAYLOAD, INTERNAL_TOKEN, NO_QUEUE, gatewayConfig, operator, startControl, startGateway } from '../support/stack.js';
 
 describe('Persisted connectivity (ADR 0001 A2)', () => {
   let db: TestDatabase;
@@ -114,6 +114,7 @@ describe('Persisted connectivity (ADR 0001 A2)', () => {
     const server = new GatewayServer(
       config,
       real,
+      NO_QUEUE,
       createLogger('test', 'silent'),
       () => new Date(),
       new ConnectivityReporter(failing, createLogger('test', 'silent'), { throttleMs: 1 }),

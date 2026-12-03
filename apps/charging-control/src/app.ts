@@ -7,6 +7,7 @@ import {
   CreateDriverRequestSchema,
   CreateStationRequestSchema,
   EnrolTagRequestSchema,
+  InboundEventEnvelopeSchema,
   StartTransactionRequestSchema,
   StationIdSchema,
   VersionedRequestSchema,
@@ -19,11 +20,21 @@ import {
 } from '@csms/domain-access';
 import type { Logger } from '@csms/observability';
 import { StationAlreadyExistsError } from '@csms/domain-stations';
-import { PgAccessRepository, PgSessionRepository, PgStationRepository, type Pool } from '@csms/persistence';
+import { ConflictingEventError, UnknownTransactionError } from '@csms/domain-sessions';
+import {
+  PgAccessRepository,
+  PgInboundEventRepository,
+  PgSessionReadRepository,
+  PgSessionRepository,
+  PgStationRepository,
+  type Pool,
+} from '@csms/persistence';
 import Fastify, { type FastifyBaseLogger, type FastifyInstance } from 'fastify';
 import { ZodError, z } from 'zod';
 import type { ControlConfig } from './config.js';
 import { AccessService } from './access-service.js';
+import { InboundEventService } from './inbound-event-service.js';
+import { SessionQueryService } from './session-query-service.js';
 import { SessionService } from './session-service.js';
 import { StationService } from './station-service.js';
 
@@ -55,6 +66,8 @@ export function buildApp(deps: {
   const service = new StationService(new PgStationRepository(pool), config.policy, deps.clock);
   const access = new AccessService(new PgAccessRepository(pool), new IdTagHasher(config.idTagPepper));
   const sessions = new SessionService(new PgSessionRepository(pool), access);
+  const inbound = new InboundEventService(new PgInboundEventRepository(pool));
+  const sessionQueries = new SessionQueryService(new PgSessionReadRepository(pool));
   const app = Fastify({ loggerInstance: logger as unknown as FastifyBaseLogger, bodyLimit: 64 * 1024 });
 
   app.addHook('onRequest', async (req, reply) => {
@@ -81,6 +94,13 @@ export function buildApp(deps: {
     }
     if (err instanceof VersionConflictError) {
       return reply.code(409).send({ error: { code: 'version_conflict', message: err.message } });
+    }
+    if (err instanceof UnknownTransactionError) {
+      return reply.code(409).send({ error: { code: 'unknown_transaction', message: err.message } });
+    }
+    if (err instanceof ConflictingEventError) {
+      req.log.warn({ err: err.message }, 'conflicting inbound event');
+      return reply.code(422).send({ error: { code: 'conflicting_event', message: err.message } });
     }
     if (err instanceof NotFoundError) {
       return reply.code(404).send({ error: { code: 'not_found', message: err.message } });
@@ -134,6 +154,13 @@ export function buildApp(deps: {
   app.post('/internal/ocpp/start-transaction', async (req) => {
     const body = StartTransactionRequestSchema.parse(req.body);
     return sessions.startTransaction(body);
+  });
+
+  // Called by the Event Processor. 200: done (incl. duplicate/stale), 409: retry later, 400/422: dead-letter.
+  // An envelope is slightly larger than the 64 KiB OCPP frame it came from.
+  app.post('/internal/ocpp/events', { bodyLimit: 256 * 1024 }, async (req) => {
+    const body = InboundEventEnvelopeSchema.parse(req.body);
+    return { outcome: await inbound.process(body) };
   });
 
   // ----- Operator API -----
@@ -199,6 +226,38 @@ export function buildApp(deps: {
     const { id } = idParam.parse(req.params);
     const { rowVersion } = VersionedRequestSchema.parse(req.body);
     return access.setTagBlocked(id, false, rowVersion);
+  });
+
+  // Sessions and connectors (read-only).
+  app.get('/api/v1/sessions', async (req) => {
+    const q = z
+      .object({
+        limit: z.coerce.number().int().min(1).max(200).default(50),
+        before: z.coerce.number().int().optional(),
+        stationId: StationIdSchema.optional(),
+        state: z.enum(['Active', 'Completed']).optional(),
+      })
+      .parse(req.query);
+    return {
+      items: await sessionQueries.list({
+        limit: q.limit,
+        ...(q.before !== undefined && { beforeTransactionId: q.before }),
+        ...(q.stationId !== undefined && { stationId: q.stationId }),
+        ...(q.state !== undefined && { state: q.state }),
+      }),
+    };
+  });
+  app.get('/api/v1/sessions/:id', async (req, reply) => {
+    const { id } = idParam.parse(req.params);
+    const s = await sessionQueries.get(id);
+    if (!s) return reply.code(404).send(notFound('Session'));
+    return s;
+  });
+  app.get('/api/v1/stations/:stationId/connectors', async (req, reply) => {
+    const { stationId } = z.object({ stationId: StationIdSchema }).parse(req.params);
+    const items = await sessionQueries.connectors(stationId);
+    if (!items) return reply.code(404).send(notFound('Station'));
+    return { items };
   });
 
   return app;

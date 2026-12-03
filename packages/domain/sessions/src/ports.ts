@@ -1,5 +1,14 @@
 /** Repository port for the session module (rule P1, ADR 0003). */
-import type { NewSession, OutboxEvent, SessionNaturalKey, SessionRecord } from './index.js';
+import type { ConnectorView } from '@csms/contracts';
+import type {
+  MeterSample,
+  NewSession,
+  OutboxEvent,
+  SessionNaturalKey,
+  SessionRecord,
+  SessionState,
+  SessionStop,
+} from './index.js';
 
 export interface SessionTx {
   /** Record that the connector exists (idempotent). */
@@ -17,4 +26,98 @@ export interface SessionTx {
 export interface SessionRepository {
   /** Resolves only after COMMIT. */
   withTransaction<T>(work: (tx: SessionTx) => Promise<T>): Promise<T>;
+}
+
+export type InboxClaim =
+  | { claimed: true }
+  | { claimed: false; payloadHash: string; outcome: string | null };
+
+export interface ActiveOrCompletedSession {
+  id: string;
+  transactionId: number;
+  stationId: string;
+  connectorId: number;
+  meterStartWh: number;
+  state: SessionState;
+  rowVersion: number;
+  stop: SessionStop | null;
+}
+
+export interface ConnectorStatusUpdate {
+  stationId: string;
+  connectorId: number;
+  status: string;
+  errorCode: string;
+  info: string | null;
+  vendorId: string | null;
+  vendorErrorCode: string | null;
+  statusAt: string;
+}
+
+/** One transaction for inbox + domain effect + outbox (architecture section 7). */
+export interface InboundTx {
+  /**
+   * Insert the inbox row. A concurrent duplicate waits on the primary key until the first commits,
+   * then sees `claimed: false` with the stored hash and outcome.
+   */
+  claimInbox(key: string, eventType: string, payloadHash: string): Promise<InboxClaim>;
+  setInboxOutcome(key: string, outcome: string): Promise<void>;
+  /** Creates the connector if needed; updates status only if strictly newer. Returns whether it applied. */
+  applyConnectorStatus(update: ConnectorStatusUpdate): Promise<boolean>;
+  findSession(stationId: string, transactionId: number): Promise<ActiveOrCompletedSession | null>;
+  /** Inserts samples not stored yet (dedup on fingerprint). Returns the number inserted. */
+  insertMeterSamples(sessionId: string, samples: readonly MeterSample[]): Promise<number>;
+  /** Optimistic (L2): applies only if still Active at `expectedVersion`. */
+  completeSession(id: string, expectedVersion: number, stop: SessionStop): Promise<boolean>;
+  appendOutbox(event: OutboxEvent): Promise<void>;
+}
+
+export interface InboundEventRepository {
+  withTransaction<T>(work: (tx: InboundTx) => Promise<T>): Promise<T>;
+}
+
+/** The event references a transaction Control does not know (yet). Retryable: the Start may still be in flight. */
+export class UnknownTransactionError extends Error {
+  constructor(transactionId: number) {
+    super(`Unknown transaction ${transactionId}`);
+    this.name = 'UnknownTransactionError';
+  }
+}
+
+/** The event contradicts what is stored. Not retryable: it is quarantined in the DLQ (ADR 0006 F2). */
+export class ConflictingEventError extends Error {
+  constructor(message: string) {
+    super(message);
+    this.name = 'ConflictingEventError';
+  }
+}
+
+/** Stored session as read for the operator API (no tag hash). */
+export interface StoredSession {
+  id: string;
+  transactionId: number;
+  stationId: string;
+  connectorId: number;
+  idTagHint: string;
+  authorizationStatus: 'Accepted' | 'Invalid';
+  state: SessionState;
+  startedAt: string;
+  meterStartWh: number;
+  stop: SessionStop | null;
+}
+
+export interface SessionListFilter {
+  limit: number;
+  /** Cursor: return sessions with a smaller transactionId. */
+  beforeTransactionId?: number;
+  stationId?: string;
+  state?: SessionState;
+}
+
+export interface SessionReadRepository {
+  listSessions(filter: SessionListFilter): Promise<StoredSession[]>;
+  getSession(id: string): Promise<StoredSession | null>;
+  listMeterSamples(sessionId: string): Promise<MeterSample[]>;
+  /** null when the station does not exist. */
+  listConnectors(stationId: string): Promise<ConnectorView[] | null>;
 }

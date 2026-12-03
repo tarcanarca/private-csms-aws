@@ -48,11 +48,27 @@ Project owner (Phase 2 implementation plan approved 2026-12-02).
 7. **A7 resolution.** Only Charging Control writes outbox rows, always inside the domain transaction. The Phase 4 Coordinator is the only other component that may access `messaging.outbox_event`, to claim, publish and mark rows. No publisher exists in Phase 2, so rows accumulate unpublished.
 8. StartTransaction creates the `station.connector` row if it does not exist.
 
+### Q. Async pipeline (PR 4)
+
+1. **Transport.** One SQS Standard queue `csms-<env>-inbound` with a DLQ. ElasticMQ emulates it locally and in CI. AWS SDK v3 (`@aws-sdk/client-sqs`).
+2. **Enqueue-before-ack.** For StatusNotification, MeterValues and StopTransaction the gateway validates the OCPP payload, builds a canonical envelope (`packages/contracts`), and replies only after `SendMessage` succeeded (3 s, `PUBLISH_TIMEOUT_MS`). A publish failure returns CALLERROR `InternalError`, so the station retries. Payloads that pass the OCPP schema but exceed platform limits get `PropertyConstraintViolation` instead of being dead-lettered later. The StopTransaction `idTag` is dropped; raw tags never go on the queue.
+3. **Idempotency key** `<ocppVersion>:<stationId>:<connectionId>:<ocppMessageId>:<eventType>`. The payload hash is SHA-256 of canonical JSON (sorted keys) of event type, station and payload.
+4. **Event Processor** (`apps/charging-event-processor`): 20 s long poll, batch 10, concurrency 10, delete only after Control returned 2xx. 409 (unknown transaction), 5xx, other 4xx, network errors and timeouts (10 s) are retried with visibility backoff `min(2 s × 2^(receives-1), 300 s)`. 400 and 422 and unparseable envelopes are rejected: visibility is set to 0 so the redrive policy moves them to the DLQ after `maxReceiveCount` receives.
+5. **Inbox.** `messaging.inbox(idempotency_key PK, event_type, payload_hash, outcome, processed_at)`. Inbox row, domain effect and outbox row commit in one transaction. Same key and hash: `duplicate`, no effect. Same key, different hash: 422 `conflicting_event`. A concurrent duplicate waits on the primary key and then sees the committed row.
+6. **StatusNotification** creates the connector if needed and updates status only when its timestamp (station clock, or gateway receive time when absent) is strictly newer; otherwise the outcome is `stale`.
+7. **MeterValues** are flattened into samples and deduplicated on `UNIQUE (session_id, fingerprint)`, the fingerprint being SHA-256 of the normalized sample (instant in UTC, measurand defaulting to `Energy.Active.Import.Register`). Readings arriving after the stop are retained. MeterValues without `transactionId` are acknowledged with outcome `no_transaction` and not stored in Phase 2.
+8. **StopTransaction** for an `Active` session completes it with an optimistic update guarded by `state = 'Active'` and `row_version` (L2) and writes one `SessionEnded` outbox row. For a `Completed` session the same meter value and instant is a `duplicate`; anything else is a 422 conflict. `transactionData` samples are stored like MeterValues. Energy is `meter_stop - meter_start`.
+9. **Unknown transaction** in MeterValues or StopTransaction: 409 `unknown_transaction`, nothing is stored (the inbox row rolls back), retried, then dead-lettered (F2). A redrive after the start is known applies it.
+10. **StopTransaction reply** is `{}`. `idTagInfo` is optional in OCPP 1.6 and is omitted because the stop is processed asynchronously.
+
+### R. Read API (PR 4)
+
+`GET /api/v1/sessions` (newest first by `transactionId`, filters `stationId`, `state`, cursor `before`), `GET /api/v1/sessions/:id` (meter readings, `energyWh`, `completeness` `Active` or `Complete`), `GET /api/v1/stations/:id/connectors`. For an active session `energyWh` is the latest phase-less `Energy.Active.Import.Register` reading in Wh or kWh minus `meterStart`, or null.
+
 ### Later Phase 2 decisions (recorded here, implemented by later pull requests)
 
 - **RFID storage (PR 2).** Store `HMAC-SHA256(pepper, idTag)` and a masked hint (`****1A2B`). The pepper comes from `IDTAG_PEPPER` (secret `csms-<env>/idtag-pepper`, at least 32 bytes). Raw tags are never logged or returned.
 - **Authorization (PR 2).** `Accepted` or `Invalid` only. Unknown, blocked, and tags of a deactivated driver return `Invalid` (see F1).
-- **Async pipeline (PR 4).** SQS inbound queue and DLQ, `apps/charging-event-processor`, inbox dedup in Control. An event for an unknown transaction is retryable (409) and lands in the DLQ after `maxReceiveCount`. The StopTransaction reply omits `idTagInfo`.
 
 ## Alternatives considered
 

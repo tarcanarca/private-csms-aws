@@ -7,6 +7,12 @@ export interface GatewayConfig {
   authorizeTimeoutMs: number;
   startTransactionTimeoutMs: number;
   connectivityTimeoutMs: number;
+  /** SQS queue for async inbound events (csms-<env>-inbound). */
+  inboundQueueUrl: string;
+  awsRegion: string;
+  /** Local emulator only (ElasticMQ). */
+  sqsEndpoint: string | undefined;
+  publishTimeoutMs: number;
   /** Minimum gap between 'heartbeat' reports for one connection. */
   connectivityThrottleMs: number;
   /** Basic-auth credentials are only accepted when the ALB reports X-Forwarded-Proto: https. */
@@ -30,6 +36,10 @@ export function loadConfig(env: NodeJS.ProcessEnv = process.env): GatewayConfig 
   const internalApiToken = env['INTERNAL_API_TOKEN'];
   if (!controlBaseUrl) throw new Error('Missing required environment variable CONTROL_BASE_URL');
   if (!internalApiToken) throw new Error('Missing required environment variable INTERNAL_API_TOKEN');
+  const inboundQueueUrl = env['INBOUND_QUEUE_URL'];
+  if (!inboundQueueUrl) throw new Error('Missing required environment variable INBOUND_QUEUE_URL');
+  const awsRegion = env['AWS_REGION'] ?? env['AWS_DEFAULT_REGION'];
+  if (!awsRegion) throw new Error('Missing required environment variable AWS_REGION');
   return {
     port: int(env, 'PORT', 9000),
     controlBaseUrl,
@@ -39,6 +49,10 @@ export function loadConfig(env: NodeJS.ProcessEnv = process.env): GatewayConfig 
     authorizeTimeoutMs: int(env, 'AUTHORIZE_TIMEOUT_MS', 5_000),
     startTransactionTimeoutMs: int(env, 'START_TRANSACTION_TIMEOUT_MS', 5_000),
     connectivityTimeoutMs: int(env, 'CONNECTIVITY_TIMEOUT_MS', 2_000),
+    inboundQueueUrl,
+    awsRegion,
+    sqsEndpoint: env['SQS_ENDPOINT'] || undefined,
+    publishTimeoutMs: int(env, 'PUBLISH_TIMEOUT_MS', 3_000),
     connectivityThrottleMs: int(env, 'CONNECTIVITY_THROTTLE_MS', 60_000),
     requireForwardedHttps: env['REQUIRE_FORWARDED_HTTPS'] === 'true',
     maxPayloadBytes: int(env, 'MAX_PAYLOAD_BYTES', 64 * 1024),

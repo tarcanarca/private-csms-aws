@@ -17,18 +17,24 @@ Private-network CPO charging station management system (OCPP 1.6J / 2.0.1) on AW
 
 ## Status
 
-Phase 0 (foundations) and the first Phase 1 slice are implemented: OCPP 1.6J `BootNotification` (sync, persisted) and
-`Heartbeat` (gateway-local) over a real WebSocket gateway, backed by Charging Control and PostgreSQL.
-Everything else in the architecture is **not built yet**. See ADR-0001 for what is and is not covered.
+Phase 0 (foundations), the Phase 1 slice and Phase 2 (authorized session, OCPP 1.6J) are implemented:
+`BootNotification` (sync, persisted), `Heartbeat` (gateway-local), `Authorize` and `StartTransaction` (sync, Control),
+and `StatusNotification`, `MeterValues` and `StopTransaction` (async: gateway enqueues to SQS before acknowledging,
+the Event Processor applies them through Control with inbox deduplication). Drivers, RFID tags, sessions and
+connectors are exposed through the operator API. Phases 3 and later are **not built yet**. See ADR 0001 and ADR 0006.
 
 ## Layout
 
 ```
 apps/ocpp-gateway        WebSocket / OCPP-J adapter (protocol only; no business rules)
 apps/charging-control    Fastify HTTP API; domain modules; owns all DB writes
-packages/contracts       Version-independent DTOs (zod) shared by gateway and control
+apps/charging-event-processor  SQS consumer: inbound queue -> Control /internal/ocpp/events
+packages/contracts       Version-independent DTOs and event envelopes (zod)
 packages/ocpp-1.6        Frames, error codes, OCA JSON schemas, 1.6 <-> canonical adapters
-packages/domain/stations Pure station rules (no I/O)
+packages/domain/stations Pure station rules and repository port (no I/O)
+packages/domain/access   Drivers, RFID tags, authorization decision, repository port
+packages/domain/sessions Charging sessions, stop/meter/status rules, repository ports
+packages/messaging       SQS publisher port and long-polling consumer (AWS SDK v3)
 packages/persistence     pg pool, transactions, migrator, SQL migrations, repositories
 packages/observability   Structured logger with redaction
 tests/                   protocol (contract), integration, reliability (failure paths), support (charger harness)
@@ -39,7 +45,7 @@ infrastructure/terraform Skeleton (network, 2 ALBs, ECS, RDS); validated, never 
 
 ```bash
 npm ci
-npm run db:up                  # PostgreSQL 16 on localhost:5433 (docker compose)
+npm run db:up                  # PostgreSQL 16 on localhost:5433 and ElasticMQ (SQS) on localhost:9324
 npm run build
 npm run typecheck && npm run lint
 npm test                       # unit + protocol contract + integration + failure-path (needs db:up)
@@ -51,7 +57,11 @@ export DATABASE_URL=postgres://csms:csms@localhost:5433/csms INTERNAL_API_TOKEN=
 npm run migrate
 npm run db:seed                # optional: demo stations DEMO-001.. and demo RFID tags (see "Demo data")
 PORT=8080 node apps/charging-control/dist/main.js &
+# create the local inbound queue once (ElasticMQ); in AWS it is csms-<env>-inbound with a DLQ
+curl -s 'http://127.0.0.1:9324/?Action=CreateQueue&QueueName=csms-local-inbound' >/dev/null
+export INBOUND_QUEUE_URL=http://127.0.0.1:9324/000000000000/csms-local-inbound SQS_ENDPOINT=http://127.0.0.1:9324 AWS_REGION=elasticmq
 CONTROL_BASE_URL=http://127.0.0.1:8080 PORT=9001 node apps/ocpp-gateway/dist/main.js &
+CONTROL_BASE_URL=http://127.0.0.1:8080 node apps/charging-event-processor/dist/main.js &
 curl -s -XPOST localhost:8080/api/v1/stations -H 'authorization: Bearer dev-operator' \
   -H 'content-type: application/json' -d '{"stationId":"CP001"}'    # returns the one-time password
 # connect a charger to ws://localhost:9001/ocpp/CP001 with subprotocol ocpp1.6 and Basic auth CP001:<password>
@@ -87,4 +97,9 @@ Terraform (validate only): `cd infrastructure/terraform/environments/dev && terr
 Control: `DATABASE_URL`, `INTERNAL_API_TOKEN`, `OPERATOR_API_TOKEN` (required, must differ), `IDTAG_PEPPER` (required, at least 32 bytes; secret `csms-<env>/idtag-pepper`), `PORT`, `DB_POOL_MAX`,
 `HEARTBEAT_INTERVAL_SECONDS`, `BOOT_RETRY_INTERVAL_SECONDS`.
 Gateway: `CONTROL_BASE_URL`, `INTERNAL_API_TOKEN` (required), `PORT`, `AUTH_TIMEOUT_MS`, `BOOT_TIMEOUT_MS`, `AUTHORIZE_TIMEOUT_MS`, `CONNECTIVITY_TIMEOUT_MS`, `CONNECTIVITY_THROTTLE_MS`,
+`INBOUND_QUEUE_URL`, `AWS_REGION` (required), `SQS_ENDPOINT` (local emulator only), `PUBLISH_TIMEOUT_MS`,
 `REQUIRE_FORWARDED_HTTPS`, `MAX_PAYLOAD_BYTES`, `MAX_QUEUED_CALLS`, `PING_INTERVAL_MS`, `DRAIN_TIMEOUT_MS`.
+
+Event Processor: `INBOUND_QUEUE_URL`, `AWS_REGION`, `CONTROL_BASE_URL`, `INTERNAL_API_TOKEN` (required), `SQS_ENDPOINT`,
+`CONTROL_TIMEOUT_MS`, `SQS_WAIT_TIME_SECONDS`, `SQS_BATCH_SIZE`, `PROCESSOR_CONCURRENCY`, `RETRY_BACKOFF_BASE_SECONDS`,
+`RETRY_BACKOFF_MAX_SECONDS`.

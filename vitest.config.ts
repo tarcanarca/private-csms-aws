@@ -8,10 +8,12 @@ const alias = {
   '@csms/domain-access': src('./packages/domain/access/src/index.ts'),
   '@csms/domain-sessions': src('./packages/domain/sessions/src/index.ts'),
   '@csms/domain-stations': src('./packages/domain/stations/src/index.ts'),
+  '@csms/messaging': src('./packages/messaging/src/index.ts'),
   '@csms/observability': src('./packages/observability/src/index.ts'),
   '@csms/ocpp-1.6': src('./packages/ocpp-1.6/src/index.ts'),
   '@csms/persistence': src('./packages/persistence/src/index.ts'),
   '@csms/charging-control': src('./apps/charging-control/src/index.ts'),
+  '@csms/charging-event-processor': src('./apps/charging-event-processor/src/index.ts'),
   '@csms/ocpp-gateway': src('./apps/ocpp-gateway/src/index.ts'),
 };
 
