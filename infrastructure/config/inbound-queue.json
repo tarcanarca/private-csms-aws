@@ -1,0 +1,8 @@
+{
+  "$comment": "Inbound queue configuration: the single source for Terraform (environments/*), the local ElasticMQ queue (infrastructure/local/elasticmq.conf) and test queues (tests/support/sqs.ts). Environment parity rule E1 (docs/ENVIRONMENTS.md). Enforced by tests/parity/inbound-queue.test.ts.",
+  "visibilityTimeoutSeconds": 60,
+  "receiveWaitTimeSeconds": 20,
+  "maxReceiveCount": 5,
+  "messageRetentionSeconds": 345600,
+  "dlqMessageRetentionSeconds": 1209600
+}

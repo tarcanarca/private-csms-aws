@@ -3,6 +3,7 @@ locals {
   # See docs/DEV-PAUSE-RESUME.md. Paused removes only stateless hourly-billed resources.
   ecs_desired_count = var.paused ? 0 : var.ecs_desired_count
   nat_gateway_count = var.paused ? 0 : 1
+  inbound_queue     = jsondecode(file("${path.module}/../../../config/inbound-queue.json"))
 }
 
 module "network" {
@@ -20,7 +21,7 @@ resource "aws_ecs_cluster" "this" {
 }
 
 resource "aws_ecr_repository" "app" {
-  for_each             = toset(["ocpp-gateway", "charging-control"])
+  for_each             = toset(["ocpp-gateway", "charging-control", "charging-event-processor"])
   name                 = each.key
   image_tag_mutability = "IMMUTABLE"
   image_scanning_configuration { scan_on_push = true }
@@ -30,6 +31,20 @@ resource "aws_ecr_repository" "app" {
 #   aws secretsmanager put-secret-value --secret-id <name> --secret-string '...'
 resource "aws_secretsmanager_secret" "internal_api_token" { name = "${local.name}/internal-api-token" }
 resource "aws_secretsmanager_secret" "operator_api_token" { name = "${local.name}/operator-api-token" }
+# HMAC key for RFID tags (ADR 0006). At least 32 bytes. Changing it invalidates every enrolled tag.
+resource "aws_secretsmanager_secret" "idtag_pepper" { name = "${local.name}/idtag-pepper" }
+
+# Async inbound OCPP events: gateway -> queue -> event processor -> Control (ADR 0006 Q).
+# Shared with the local ElasticMQ queue and the test queues (environment parity rule E1, docs/ENVIRONMENTS.md).
+module "inbound_queue" {
+  source                        = "../../modules/queue"
+  name                          = "${local.name}-inbound"
+  visibility_timeout_seconds    = local.inbound_queue.visibilityTimeoutSeconds
+  receive_wait_time_seconds     = local.inbound_queue.receiveWaitTimeSeconds
+  max_receive_count             = local.inbound_queue.maxReceiveCount
+  message_retention_seconds     = local.inbound_queue.messageRetentionSeconds
+  dlq_message_retention_seconds = local.inbound_queue.dlqMessageRetentionSeconds
+}
 
 module "public_alb" {
   source               = "../../modules/alb"
@@ -52,7 +67,7 @@ module "internal_alb" {
   certificate_arn            = var.internal_certificate_arn
   target_port                = 8080
   ingress_cidrs              = var.internal_client_cidrs
-  ingress_security_group_ids = [module.gateway.security_group_id]
+  ingress_security_group_ids = [module.gateway.security_group_id, module.processor.security_group_id]
 }
 
 # Private zone for exactly one host, so it does not shadow other records under the parent domain.
@@ -93,7 +108,15 @@ module "gateway" {
     CONTROL_BASE_URL        = "https://${var.internal_hostname}" # fqdn: record exists before tasks start
     REQUIRE_FORWARDED_HTTPS = "true"
     DRAIN_TIMEOUT_MS        = "20000"
+    INBOUND_QUEUE_URL       = module.inbound_queue.url
+    AWS_REGION              = var.region
   }
+  # Enqueue-before-ack: send only.
+  task_role_policy_statements = [{
+    sid       = "InboundSend"
+    actions   = ["sqs:SendMessage"]
+    resources = [module.inbound_queue.arn]
+  }]
   log_retention_days = var.log_retention_days
   secrets = {
     INTERNAL_API_TOKEN = aws_secretsmanager_secret.internal_api_token.arn
@@ -121,7 +144,36 @@ module "control" {
     INTERNAL_API_TOKEN = aws_secretsmanager_secret.internal_api_token.arn
     OPERATOR_API_TOKEN = aws_secretsmanager_secret.operator_api_token.arn
     DATABASE_URL       = module.database.database_url_secret_arn # value written by the database module
+    IDTAG_PEPPER       = aws_secretsmanager_secret.idtag_pepper.arn
   }
+}
+
+# Worker without a listener or load balancer. Reaches Control through the internal ALB.
+module "processor" {
+  source             = "../../modules/ecs-service"
+  name               = "charging-event-processor"
+  region             = var.region
+  cluster_arn        = aws_ecs_cluster.this.arn
+  vpc_id             = module.network.vpc_id
+  subnet_ids         = module.network.private_subnet_ids
+  image              = var.processor_image
+  desired_count      = local.ecs_desired_count
+  egress_dependency  = module.network.egress_ready
+  stop_timeout       = 30 # finishes messages in flight; unfinished ones reappear after the visibility timeout
+  log_retention_days = var.log_retention_days
+  environment = {
+    CONTROL_BASE_URL  = "https://${var.internal_hostname}"
+    INBOUND_QUEUE_URL = module.inbound_queue.url
+    AWS_REGION        = var.region
+  }
+  secrets = {
+    INTERNAL_API_TOKEN = aws_secretsmanager_secret.internal_api_token.arn
+  }
+  task_role_policy_statements = [{
+    sid       = "InboundConsume"
+    actions   = ["sqs:ReceiveMessage", "sqs:DeleteMessage", "sqs:ChangeMessageVisibility", "sqs:GetQueueAttributes"]
+    resources = [module.inbound_queue.arn]
+  }]
 }
 
 module "database" {
@@ -141,3 +193,6 @@ output "database_url_app" {
   sensitive = true
 }
 output "database_master_secret_arn" { value = module.database.master_secret_arn }
+output "inbound_queue_url" { value = module.inbound_queue.url }
+output "inbound_dlq_url" { value = module.inbound_queue.dlq_url }
+output "idtag_pepper_secret_arn" { value = aws_secretsmanager_secret.idtag_pepper.arn }

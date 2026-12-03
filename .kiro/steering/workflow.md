@@ -24,12 +24,15 @@ Condensed copy of section 9 of [DELIVERY](../../docs/DELIVERY.md), which is the 
 
 ## W5. Keep the rule copies in sync
 
-- **Rule:** When W1 to W4, L1, L2 or P1 change, update this document, the Steering_Files in `.kiro/steering/` and `AGENTS.md` in the same pull request.
+- **Rule:** When W1 to W4, L1, L2, P1 or E1 change, update this document, the Steering_Files in `.kiro/steering/` and `AGENTS.md` in the same pull request.
 
 ## R1. Reliability document stays current
 
 - **Rule:** A change to retry, idempotency, locking, timeout or capacity behaviour updates [RELIABILITY](../../docs/RELIABILITY.md) in the same pull request.
 
+## E1. Environment configuration parity
+- **Rule:** Non-production environments, emulators and test infrastructure use the same applicable resource configuration as production. A change to a production resource configuration is applied to every mock, emulator and non-production copy in the same pull request. Any exception is documented in the deviating configuration or code, with the reason.
+- Details and checklist: [environment-parity](environment-parity.md).
 ## Pull request description
 
 List unverified statements as assumptions in the PR description, together with the verification performed.

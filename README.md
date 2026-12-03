@@ -43,32 +43,38 @@ infrastructure/terraform Skeleton (network, 2 ALBs, ECS, RDS); validated, never 
 
 ## Run it
 
+Tests:
+
 ```bash
 npm ci
 npm run db:up                  # PostgreSQL 16 on localhost:5433 and ElasticMQ (SQS) on localhost:9324
-npm run build
 npm run typecheck && npm run lint
-npm test                       # unit + protocol contract + integration + failure-path (needs db:up)
-npm run test:unit              # no database needed
+npm test                       # unit + protocol + parity + integration + failure-path (needs db:up)
+npm run test:unit              # no containers needed
+```
 
-# run the real processes
-export DATABASE_URL=postgres://csms:csms@localhost:5433/csms INTERNAL_API_TOKEN=dev-internal OPERATOR_API_TOKEN=dev-operator \
-  IDTAG_PEPPER=local-dev-pepper-at-least-32-bytes-long
-npm run migrate
-npm run db:seed                # optional: demo stations DEMO-001.. and demo RFID tags (see "Demo data")
-PORT=8080 node apps/charging-control/dist/main.js &
-# create the local inbound queue once (ElasticMQ); in AWS it is csms-<env>-inbound with a DLQ
-curl -s 'http://127.0.0.1:9324/?Action=CreateQueue&QueueName=csms-local-inbound' >/dev/null
-export INBOUND_QUEUE_URL=http://127.0.0.1:9324/000000000000/csms-local-inbound SQS_ENDPOINT=http://127.0.0.1:9324 AWS_REGION=elasticmq
-CONTROL_BASE_URL=http://127.0.0.1:8080 PORT=9001 node apps/ocpp-gateway/dist/main.js &
-CONTROL_BASE_URL=http://127.0.0.1:8080 node apps/charging-event-processor/dist/main.js &
-curl -s -XPOST localhost:8080/api/v1/stations -H 'authorization: Bearer dev-operator' \
+Local environment (all three services against local PostgreSQL and ElasticMQ):
+
+```bash
+npm run local:up                     # npm ci, build, containers, migrations, seed, start control, gateway, processor
+npm run local:up -- --skip-install   # same without npm ci (faster refresh after a code change)
+npm run local:up -- --fresh          # also recreate the containers: empty database and queues
+npm run local:status                 # services, containers, inbound queue and DLQ depth
+npm run local:logs                   # follow all logs (or: npm run local:logs -- processor)
+npm run local:stop -- processor      # stop one service; npm run local:start -- processor starts it again
+npm run local:down                   # stop the services (add -- --containers to stop the containers too)
+```
+
+`local:up` can be re-run at any time: it stops running services first, migrations are forward-only and the seed is idempotent. Settings are in `scripts/local.env` (local-only values, not secrets); variables already exported in your shell take precedence, for example `POSTGRES_HOST_PORT=5435 npm run local:up` when another checkout holds the default ports. Logs and pid files go to `.local/`. ElasticMQ creates `csms-local-inbound` and `csms-local-inbound-dlq` with the production redrive policy, visibility and receive wait (`infrastructure/local/elasticmq.conf`, rule E1).
+
+```bash
+curl -s -XPOST localhost:8080/api/v1/stations -H 'authorization: Bearer local-operator-token' \
   -H 'content-type: application/json' -d '{"stationId":"CP001"}'    # returns the one-time password
 # connect a charger to ws://localhost:9001/ocpp/CP001 with subprotocol ocpp1.6 and Basic auth CP001:<password>
 ```
 
 ### Demo data
-`npm run db:seed` creates six demo stations (run `npm run migrate` first). It is idempotent: a re-run resets each demo station's status and credential and leaves boot-derived data (vendor, boot count) alone.
+`npm run local:up` seeds the demo data. To seed by hand, `npm run db:seed` (after `npm run migrate`, with `DATABASE_URL` and `IDTAG_PEPPER` set) creates six demo stations. It is idempotent: a re-run resets each demo station's status and credential and leaves boot-derived data (vendor, boot count) alone.
 
 | Station | Status | Password |
 |---|---|---|

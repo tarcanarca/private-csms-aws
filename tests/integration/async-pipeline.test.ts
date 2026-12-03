@@ -23,7 +23,7 @@ describe('Async pipeline: gateway -> SQS -> event processor -> Control', () => {
 
   beforeAll(async () => {
     db = await createTestDatabase();
-    queue = await createTestQueue({ maxReceiveCount: 3, visibilityTimeoutSeconds: 2 });
+    queue = await createTestQueue();
     control = await startControl(db.pool);
     proxy = await switchableProxy(control.url);
     gw = await startGateway(control.url, {}, { publisher: publisher() });

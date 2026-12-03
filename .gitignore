@@ -3,6 +3,7 @@ node_modules/
 dist/
 *.tsbuildinfo
 coverage/
+.local/
 .env
 .terraform/
 *.tfstate*

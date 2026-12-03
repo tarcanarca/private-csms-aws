@@ -3,7 +3,11 @@ variable "cluster_arn" { type = string }
 variable "vpc_id" { type = string }
 variable "subnet_ids" { type = list(string) }
 variable "image" { type = string }
-variable "container_port" { type = number }
+variable "container_port" {
+  description = "Port the container listens on. null for a worker without a listener (no port mapping, no ingress)."
+  type        = number
+  default     = null
+}
 variable "cpu" { default = 256 }
 variable "memory" { default = 512 }
 variable "desired_count" { default = 2 }
@@ -34,6 +38,15 @@ variable "ingress_security_group_ids" {
   type        = list(string)
   default     = []
 }
+variable "task_role_policy_statements" {
+  description = "IAM statements for the task role (what the application itself may call). Empty: no permissions."
+  type = list(object({
+    sid       = string
+    actions   = list(string)
+    resources = list(string)
+  }))
+  default = []
+}
 variable "region" { type = string }
 variable "log_retention_days" {
   description = "CloudWatch Logs retention for the service log group. Must be a value CloudWatch accepts (e.g. 7, 14, 30, 90)."
@@ -53,7 +66,7 @@ resource "aws_security_group" "this" {
 }
 
 resource "aws_vpc_security_group_ingress_rule" "from_sg" {
-  count                        = length(var.ingress_security_group_ids) # count, not for_each: the IDs may be unknown until apply
+  count                        = var.container_port == null ? 0 : length(var.ingress_security_group_ids) # count, not for_each: the IDs may be unknown until apply
   security_group_id            = aws_security_group.this.id
   referenced_security_group_id = var.ingress_security_group_ids[count.index]
   from_port                    = var.container_port
@@ -102,10 +115,26 @@ resource "aws_iam_role_policy" "secrets" {
   policy = data.aws_iam_policy_document.secrets[0].json
 }
 
-# Task role: empty in Phase 1. Later phases add narrowly scoped SQS / etc. permissions here.
+# Task role: only the statements the caller passes (for example SQS on one queue).
 resource "aws_iam_role" "task" {
   name_prefix        = "${var.name}-task-"
   assume_role_policy = data.aws_iam_policy_document.assume.json
+}
+data "aws_iam_policy_document" "task" {
+  count = length(var.task_role_policy_statements) > 0 ? 1 : 0
+  dynamic "statement" {
+    for_each = var.task_role_policy_statements
+    content {
+      sid       = statement.value.sid
+      actions   = statement.value.actions
+      resources = statement.value.resources
+    }
+  }
+}
+resource "aws_iam_role_policy" "task" {
+  count  = length(var.task_role_policy_statements) > 0 ? 1 : 0
+  role   = aws_iam_role.task.id
+  policy = data.aws_iam_policy_document.task[0].json
 }
 
 resource "aws_ecs_task_definition" "this" {
@@ -125,7 +154,7 @@ resource "aws_ecs_task_definition" "this" {
     image        = var.image
     essential    = true
     stopTimeout  = var.stop_timeout
-    portMappings = [{ containerPort = var.container_port }]
+    portMappings = var.container_port == null ? [] : [{ containerPort = var.container_port }]
     environment  = [for k, v in var.environment : { name = k, value = v }]
     secrets      = [for k, v in var.secrets : { name = k, valueFrom = v }]
     logConfiguration = {

@@ -1,4 +1,5 @@
 import { randomBytes } from 'node:crypto';
+import { readFileSync } from 'node:fs';
 import {
   CreateQueueCommand,
   DeleteQueueCommand,
@@ -12,6 +13,17 @@ import { createSqsClient } from '@csms/messaging';
 export const SQS_ENDPOINT = process.env['TEST_SQS_ENDPOINT'] ?? 'http://127.0.0.1:9324';
 export const SQS_REGION = 'elasticmq';
 
+/** Production inbound queue settings (environment parity rule E1, docs/ENVIRONMENTS.md). */
+export const INBOUND_QUEUE_CONFIG = JSON.parse(
+  readFileSync(new URL('../../infrastructure/config/inbound-queue.json', import.meta.url), 'utf8'),
+) as {
+  visibilityTimeoutSeconds: number;
+  receiveWaitTimeSeconds: number;
+  maxReceiveCount: number;
+  messageRetentionSeconds: number;
+  dlqMessageRetentionSeconds: number;
+};
+
 export interface TestQueue {
   client: SQSClient;
   url: string;
@@ -24,13 +36,27 @@ export interface TestQueue {
   drop(): Promise<void>;
 }
 
-/** Fresh queue + DLQ per test file. Fails loudly (does not skip) if ElasticMQ is unreachable. */
-export async function createTestQueue(opts: { maxReceiveCount?: number; visibilityTimeoutSeconds?: number } = {}): Promise<TestQueue> {
+/**
+ * Fresh queue + DLQ per test file, configured like production from infrastructure/config/inbound-queue.json.
+ * Fails loudly (does not skip) if ElasticMQ is unreachable.
+ *
+ * Parity exceptions (rule E1): a random name per test file, so parallel test files do not share messages;
+ * retention is sent but ignored by ElasticMQ 1.x; no SSE-SQS (not offered by ElasticMQ).
+ */
+export async function createTestQueue(): Promise<TestQueue> {
+  const cfg = INBOUND_QUEUE_CONFIG;
   const client = createSqsClient({ region: SQS_REGION, endpoint: SQS_ENDPOINT });
   const name = `csms-test-${randomBytes(5).toString('hex')}`;
   let dlqUrl: string;
   try {
-    dlqUrl = (await client.send(new CreateQueueCommand({ QueueName: `${name}-dlq` }))).QueueUrl!;
+    dlqUrl = (
+      await client.send(
+        new CreateQueueCommand({
+          QueueName: `${name}-dlq`,
+          Attributes: { MessageRetentionPeriod: String(cfg.dlqMessageRetentionSeconds) },
+        }),
+      )
+    ).QueueUrl!;
   } catch (err) {
     throw new Error(`Test SQS (ElasticMQ) unreachable at ${SQS_ENDPOINT}. Run "npm run db:up".`, { cause: err });
   }
@@ -42,8 +68,10 @@ export async function createTestQueue(opts: { maxReceiveCount?: number; visibili
       new CreateQueueCommand({
         QueueName: name,
         Attributes: {
-          VisibilityTimeout: String(opts.visibilityTimeoutSeconds ?? 5),
-          RedrivePolicy: JSON.stringify({ deadLetterTargetArn: dlqArn, maxReceiveCount: opts.maxReceiveCount ?? 3 }),
+          VisibilityTimeout: String(cfg.visibilityTimeoutSeconds),
+          ReceiveMessageWaitTimeSeconds: String(cfg.receiveWaitTimeSeconds),
+          MessageRetentionPeriod: String(cfg.messageRetentionSeconds),
+          RedrivePolicy: JSON.stringify({ deadLetterTargetArn: dlqArn, maxReceiveCount: cfg.maxReceiveCount }),
         },
       }),
     )

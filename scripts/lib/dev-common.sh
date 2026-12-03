@@ -5,7 +5,7 @@ REPO_ROOT="$(cd "$(dirname "${BASH_SOURCE[0]}")/../.." && pwd)"
 TF_DIR="${TF_DIR:-$REPO_ROOT/infrastructure/terraform/environments/dev}"
 DB_IDENTIFIER="${DB_IDENTIFIER:-csms-dev}"      # modules/database: identifier = var.name = local.name
 ECS_CLUSTER="${ECS_CLUSTER:-csms-dev}"          # aws_ecs_cluster.this
-ECS_SERVICES="${ECS_SERVICES:-ocpp-gateway charging-control}"
+ECS_SERVICES="${ECS_SERVICES:-ocpp-gateway charging-control charging-event-processor}"
 POLL_SECONDS="${POLL_SECONDS:-15}"
 DB_TIMEOUT_SECONDS="${DB_TIMEOUT_SECONDS:-1500}"
 

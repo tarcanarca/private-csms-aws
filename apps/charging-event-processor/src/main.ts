@@ -1,4 +1,4 @@
-import { createSqsClient, QueueConsumer } from '@csms/messaging';
+import { assertRedrivePolicy, createSqsClient, QueueConsumer } from '@csms/messaging';
 import { createLogger } from '@csms/observability';
 import { loadConfig } from './config.js';
 import { createEventHandler, HttpControlEventsClient } from './handler.js';
@@ -15,6 +15,14 @@ const consumer = new QueueConsumer(sqs, createEventHandler(control, logger), log
   backoffBaseSeconds: config.backoffBaseSeconds,
   backoffMaxSeconds: config.backoffMaxSeconds,
 });
+
+try {
+  const redrive = await assertRedrivePolicy(sqs, config.queueUrl);
+  logger.info({ ...redrive }, 'queue has a dead-letter queue');
+} catch (err) {
+  logger.fatal({ err: (err as Error).message }, 'refusing to start');
+  process.exit(1);
+}
 
 consumer.start();
 logger.info({ concurrency: config.concurrency }, 'event processor started');

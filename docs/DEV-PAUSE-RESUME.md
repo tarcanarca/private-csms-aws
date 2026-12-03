@@ -12,12 +12,12 @@ Add `--yes` to pass `-auto-approve` to Terraform. Both scripts can be re-run. Th
 
 Terraform only, without the database: `terraform apply -var-file=pause.tfvars` or `-var-file=active.tfvars` in `infrastructure/terraform/environments/dev`. Do not resume this way while RDS is stopped, because the tasks would start without a database.
 
-Deployments: the `cd` workflow and `scripts/deploy-dev.sh` fail early while `dev` is paused (service `desiredCount` is 0 and RDS is stopped), because migrations cannot run. Resume first, then deploy. A resume uses the image the services run now, because Terraform ignores the service task definition ([ADR 0005](adr/0005-cd-owns-running-image.md)). `gateway_image` and `control_image` in `terraform.tfvars` only seed the first creation of the services.
+Deployments: the `cd` workflow and `scripts/deploy-dev.sh` fail early while `dev` is paused (service `desiredCount` is 0 and RDS is stopped), because migrations cannot run. Resume first, then deploy. A resume uses the image the services run now, because Terraform ignores the service task definition ([ADR 0005](adr/0005-cd-owns-running-image.md)). `gateway_image`, `control_image` and `processor_image` in `terraform.tfvars` only seed the first creation of the services.
 
 ## 2. Resource classification
 | Resource | Class | Paused behaviour |
 |---|---|---|
-| ECS services `ocpp-gateway`, `charging-control` (Fargate) | a. scale to zero | `desired_count` 0 (`ecs_desired_count`, default 2, when active) |
+| ECS services `ocpp-gateway`, `charging-control`, `charging-event-processor` (Fargate) | a. scale to zero | `desired_count` 0 (`ecs_desired_count`, default 2, when active) |
 | RDS `csms-dev` (PostgreSQL 16, single-AZ, `db.t4g.micro`) | a. stop in place | Stopped by the script. Never `count = 0`. Stays in Terraform state |
 | NAT gateway and its Elastic IP (`nat_gateway_count`) | b. destroy and recreate | Removed. Private route tables lose their `0.0.0.0/0` route |
 | Public ALB `csms-dev-public`, internal ALB `csms-dev-int` | c. kept | Billed hourly (about USD 0.0225/h each, eu-north-1 list price, unverified). See section 3 |
@@ -25,6 +25,7 @@ Deployments: the `cd` workflow and `scripts/deploy-dev.sh` fail early while `dev
 | IAM roles and policies, ECS cluster, task definitions | c. kept | No hourly charge |
 | Secrets Manager secrets (`csms-dev/*`, `csms-db/database-url`, RDS master secret) | c. kept | Monthly charge per secret |
 | ECR repositories, CloudWatch log groups | c. kept | Storage charge only |
+| SQS queues `csms-dev-inbound`, `csms-dev-inbound-dlq` | c. kept | Billed per request, no hourly charge. Messages already queued stay until their retention (4 d, DLQ 14 d) and are processed after resume. While paused the gateway is down, so nothing new is enqueued |
 | RDS storage (20 GB) and automated backups | c. kept | Still billed while stopped |
 
 ## 3. Why the ALBs stay

@@ -7,7 +7,7 @@ services:
       POSTGRES_PASSWORD: csms
       POSTGRES_DB: csms
     ports:
-      - "127.0.0.1:5433:5432" # 5433 avoids clashing with a host PostgreSQL on 5432
+      - "127.0.0.1:${POSTGRES_HOST_PORT:-5433}:5432" # 5433 avoids clashing with a host PostgreSQL on 5432
     healthcheck:
       test: ["CMD-SHELL", "pg_isready -U csms -d csms"]
       interval: 2s
@@ -16,10 +16,13 @@ services:
     tmpfs:
       - /var/lib/postgresql/data # ephemeral: fast, and tests never depend on old state
   elasticmq:
-    # SQS-compatible emulator. Tests create their own queues; nothing is preconfigured.
+    # SQS-compatible emulator. Creates csms-local-inbound and its DLQ with the production settings
+    # (environment parity rule E1). Tests create their own queues with the same settings.
     image: softwaremill/elasticmq-native:1.6.11
+    volumes:
+      - ./infrastructure/local/elasticmq.conf:/opt/elasticmq.conf:ro
     ports:
-      - "127.0.0.1:9324:9324"
+      - "127.0.0.1:${ELASTICMQ_HOST_PORT:-9324}:9324"
     healthcheck:
       test: ["CMD-SHELL", "wget -q -O- 'http://localhost:9324/?Action=ListQueues' >/dev/null || exit 1"]
       interval: 2s

@@ -2,7 +2,7 @@
 
 How a change moves from idea to deployment, which checks run today, and which parts are still planned. This file also holds the workflow rules (section 9), which are the source of truth for the condensed copies in `.kiro/steering/` and `AGENTS.md`.
 
-Status: describes the current pipeline plus planned delivery steps (marked as planned). Last verified: 2026-12-01 against `.github/workflows/ci.yml`, `.github/workflows/cd.yml`, `scripts/deploy-dev.sh`, `package.json` and `infrastructure/terraform/`. The `cd` workflow and the `publish` job have not run in GitHub yet; they need the one-time setup in section 3.
+Status: describes the current pipeline plus planned delivery steps (marked as planned). Last verified: 2026-12-02 against `.github/workflows/ci.yml`, `.github/workflows/cd.yml`, `scripts/deploy-dev.sh`, `package.json` and `infrastructure/terraform/`. The `cd` workflow and the `publish` job have not run in GitHub yet; they need the one-time setup in section 3.
 
 Related: [ENVIRONMENTS](ENVIRONMENTS.md), [TESTING](TESTING.md), [RELIABILITY](RELIABILITY.md), [architecture](architecture.md).
 
@@ -16,10 +16,10 @@ Triggers: push to `main` and every pull request. Default permissions: `contents:
 
 | Job | Runs on | What it runs | Notes |
 |---|---|---|---|
-| `node` | PR, main | `npm ci`, `npm run typecheck`, `npm run lint`, `npm run test:unit`, `npm run test:integration` | Node 22, npm cache, Postgres 16 service container (`postgres:16-alpine`, host port 5433) for integration tests. |
+| `node` | PR, main | `npm ci`, `npm run typecheck`, `npm run lint`, `npm run test:unit`, `npm run test:integration` | Node 22, npm cache, service containers Postgres 16 (`postgres:16-alpine`, host port 5433) and ElasticMQ (`softwaremill/elasticmq-native`, port 9324) for integration tests. |
 | `terraform` | PR, main | `terraform fmt -check -recursive infrastructure/terraform`, `terraform init -backend=false`, `terraform validate` | Terraform 1.9.8. Validates `environments/dev` only. No backend, no plan, no apply. |
-| `images` | PR, main | buildx build of `ocpp-gateway` and `charging-control` for `linux/amd64`, no push | Proves both images build for the platform ECS runs. |
-| `publish` | main (push) only, after `node`, `terraform` and `images` | Builds both images and pushes `<account>.dkr.ecr.<region>.amazonaws.com/<app>:<sha7>` | `<sha7>` is `git rev-parse --short=7 HEAD`. Skips the push when the tag already exists, because the ECR repositories are immutable. Signs in as the IAM user `csms-dev-github-actions` (repository secrets) and assumes the role `csms-dev-github-ecr-push`. Only runs for pushes to `main` (job condition). |
+| `images` | PR, main | buildx build of `ocpp-gateway`, `charging-control` and `charging-event-processor` for `linux/amd64`, no push | Proves every image builds for the platform ECS runs. |
+| `publish` | main (push) only, after `node`, `terraform` and `images` | Builds the three images and pushes `<account>.dkr.ecr.<region>.amazonaws.com/<app>:<sha7>` | `<sha7>` is `git rev-parse --short=7 HEAD`. Skips the push when the tag already exists, because the ECR repositories are immutable. Signs in as the IAM user `csms-dev-github-actions` (repository secrets) and assumes the role `csms-dev-github-ecr-push`. Only runs for pushes to `main` (job condition). |
 
 ### 1.2 `cd` (`.github/workflows/cd.yml`)
 
@@ -37,13 +37,13 @@ scripts/deploy-dev.sh --tag 3f2a9c1             # deploys
 
 Steps of the script, in order:
 
-1. **Preflight.** Both images exist in ECR for the tag. Both ECS services are `ACTIVE` with `desiredCount > 0` (a paused `dev` fails here, see [DEV-PAUSE-RESUME](DEV-PAUSE-RESUME.md)).
+1. **Preflight.** All three images exist in ECR for the tag. All three ECS services (`ocpp-gateway`, `charging-control`, `charging-event-processor`) are `ACTIVE` with `desiredCount > 0` (a paused `dev` fails here, see [DEV-PAUSE-RESUME](DEV-PAUSE-RESUME.md)).
 2. **Register.** For each service, copy the latest ACTIVE task definition revision of the family, replace only the container image, register it as a new revision.
 3. **Migrate (required).** Run `node apps/charging-control/dist/migrate.js` as a one-off Fargate task on the new `charging-control` revision, with the service's network configuration. The task output is printed. The step fails unless the container exits with code 0. On failure no service is updated.
-4. **Update.** `update-service` for `charging-control` and `ocpp-gateway` with the new revisions. The desired count is not changed.
+4. **Update.** `update-service` for `charging-control`, `ocpp-gateway` and `charging-event-processor`, in that order, with the new revisions. The desired count is not changed.
 5. **Wait.** Wait until each service's new deployment reports `COMPLETED` and the services are stable. The step fails if a deployment is `FAILED` (circuit breaker rollback) or the wait times out (1200 s).
 
-Not in `cd`: Terraform, smoke tests, production.
+Not in `cd`: Terraform, smoke tests, production. The Phase 2 smoke test (`npm run smoke:dev`, `tests/smoke/phase2-dev.ts`) is run by hand after a deploy.
 
 ## 2. Planned, not implemented
 
@@ -52,13 +52,13 @@ None of the following exists in the workflows or elsewhere in the repository tod
 - Registry push and deploy by image digest (today: immutable tags).
 - `terraform plan` on pull requests.
 - `terraform apply` per environment.
-- Post-deploy smoke tests against `dev`.
+- Post-deploy smoke tests against `dev` in `cd` (the script exists and is run by hand).
 - Production deploy with approval (`prod` is not provisioned, see [ENVIRONMENTS](ENVIRONMENTS.md)).
 - Image signing and security scans (architecture section 13, item 14).
 
 ## 3. Infrastructure provisioning
 
-Terraform lives in `infrastructure/terraform`. Shared modules are `alb`, `database`, `ecs-service` and `network`. Only `environments/dev` exists. State is local and not committed, because the remote backend is an open decision (`environments/dev/versions.tf`, architecture section 13 item 14).
+Terraform lives in `infrastructure/terraform`. Shared modules are `alb`, `database`, `ecs-service`, `network` and `queue`. Only `environments/dev` exists. State is local and not committed, because the remote backend is an open decision (`environments/dev/versions.tf`, architecture section 13 item 14).
 
 Target flow per environment (**planned**, apply is not automated):
 
@@ -68,7 +68,7 @@ Target flow per environment (**planned**, apply is not automated):
 
 Today, apply is run manually by a human with credentials for the target environment. **Assumption:** no other apply process exists, since none is defined in the repository.
 
-**Who owns what in `dev`.** Terraform creates the ECS services and task definitions. After that, `cd` owns the image the services run: it registers new task definition revisions and points the services at them. `aws_ecs_service.this` ignores changes to `task_definition`, and `gateway_image` and `control_image` in `terraform.tfvars` only seed the first creation ([ADR 0005](adr/0005-cd-owns-running-image.md)). Read the running image with `aws ecs describe-services --profile free-csms --cluster csms-dev --services ocpp-gateway charging-control`. A `terraform apply` that changes the task definition registers a revision, and the services pick it up at the next `cd` run.
+**Who owns what in `dev`.** Terraform creates the ECS services and task definitions. After that, `cd` owns the image the services run: it registers new task definition revisions and points the services at them. `aws_ecs_service.this` ignores changes to `task_definition`, and `gateway_image`, `control_image` and `processor_image` in `terraform.tfvars` only seed the first creation ([ADR 0005](adr/0005-cd-owns-running-image.md)). Read the running image with `aws ecs describe-services --profile free-csms --cluster csms-dev --services ocpp-gateway charging-control charging-event-processor`. A `terraform apply` that changes the task definition registers a revision, and the services pick it up at the next `cd` run.
 
 ### One-time setup for CI publish and CD
 
@@ -82,6 +82,19 @@ GitHub authenticates with an access key of the IAM user `csms-dev-github-actions
 6. Verify: merge a small change, watch `ci` (`publish` pushes both `<sha7>` tags), then `cd`. Confirm both services run `:<sha7>` and that `terraform plan` shows no service or task definition changes.
 
 Key rotation: create a second key for the user, update both secrets, run `ci` or `cd` once, then delete the old key (`aws iam delete-access-key --profile free-csms --user-name csms-dev-github-actions --access-key-id <old>`). An IAM user has at most two keys. If a key leaks, delete it first: it can only do what the two roles allow.
+
+### Phase 2 rollout to `dev` (one time)
+
+Phase 2 makes Control require `IDTAG_PEPPER` and the gateway require `INBOUND_QUEUE_URL`, and adds the `charging-event-processor` service. `cd` copies the latest task definition revision, so these settings reach the services only after Terraform registers revisions that contain them. Order:
+
+1. Merge the Phase 2 pull requests. `ci` publishes the three images for the merge commit. The automatic `cd` run fails in preflight, before any change, because the `charging-event-processor` service does not exist yet.
+2. Add `processor_image = "<account>.dkr.ecr.eu-north-1.amazonaws.com/charging-event-processor:<sha7>"` to `terraform.tfvars`, with the tag from step 1.
+3. `terraform plan`, then `terraform apply` in `environments/dev`. It creates the queue, DLQ, pepper secret container, ECR repository, processor service and IAM, and registers new gateway and control task definition revisions with the new settings.
+4. Set the pepper (at least 32 bytes, never reused across environments): `aws secretsmanager put-secret-value --profile free-csms --region eu-north-1 --secret-id csms-dev/idtag-pepper --secret-string "$(openssl rand -hex 32)"`. Changing it later invalidates every enrolled tag.
+5. Run `cd` by hand (`workflow_dispatch`) with the tag from step 1. Migrations `0002` to `0005` run first.
+6. Seed demo drivers and tags if wanted (`seed.js` now needs `IDTAG_PEPPER` too), then run the smoke test: `SMOKE_WS_URL=wss://<public-host>/ocpp npm run smoke:dev`, and check that `csms-dev-inbound-dlq` is empty.
+
+Merging a Phase 2 pull request to `main` before step 3 deploys an image whose Control cannot start without `IDTAG_PEPPER`; the circuit breaker rolls the service back and `cd` fails. The additive migrations that ran stay applied, which the previous version tolerates.
 
 Checks for the migration step:
 
@@ -97,7 +110,7 @@ Automated today:
 - Unit tests (`npm run test:unit`).
 - Integration tests with real PostgreSQL (`npm run test:integration`).
 - `terraform fmt -check` and `terraform validate` for `dev`.
-- Docker image build for both apps.
+- Docker image build for all three apps.
 
 Review gates:
 
@@ -163,7 +176,7 @@ This section is the source of truth. The condensed copies in `.kiro/steering/` a
 
 ### W5. Keep the rule copies in sync
 
-- **Rule:** When W1 to W4, L1, L2 or P1 change, update this document, the Steering_Files in `.kiro/steering/` and `AGENTS.md` in the same pull request.
+- **Rule:** When W1 to W4, L1, L2, P1 or E1 change, update this document, the Steering_Files in `.kiro/steering/` and `AGENTS.md` in the same pull request.
 - **Rationale:** Humans and agents read different files. If the copies drift, they follow different rules.
 - **Source requirement:** 6.8
 
@@ -172,6 +185,12 @@ This section is the source of truth. The condensed copies in `.kiro/steering/` a
 - **Rule:** A change to retry, idempotency, locking, timeout or capacity behaviour updates [RELIABILITY](RELIABILITY.md) in the same pull request.
 - **Rationale:** Reliability claims are only trustworthy if they track the code that produces the behaviour.
 - **Source requirement:** 5.7
+
+### E1. Environment configuration parity
+
+- **Rule:** Non-production environments, emulators and test infrastructure use the same applicable resource configuration as production. A change to a production resource configuration is applied to every mock, emulator and non-production copy in the same pull request. Any exception is documented in the deviating configuration or code, with the reason.
+- **Rationale:** Behaviour that depends on configuration, such as a dead-letter queue stopping a poison message, must be visible locally and in tests, not discovered in production. Full specification, current exceptions and checklist: [ENVIRONMENTS](ENVIRONMENTS.md) section 9.
+- **Source requirement:** owner specification, 2026-12-03
 
 ### L1. Pessimistic locking for short per-station serialization
 

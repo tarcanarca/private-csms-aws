@@ -53,7 +53,7 @@ Project owner (Phase 2 implementation plan approved 2026-12-02).
 1. **Transport.** One SQS Standard queue `csms-<env>-inbound` with a DLQ. ElasticMQ emulates it locally and in CI. AWS SDK v3 (`@aws-sdk/client-sqs`).
 2. **Enqueue-before-ack.** For StatusNotification, MeterValues and StopTransaction the gateway validates the OCPP payload, builds a canonical envelope (`packages/contracts`), and replies only after `SendMessage` succeeded (3 s, `PUBLISH_TIMEOUT_MS`). A publish failure returns CALLERROR `InternalError`, so the station retries. Payloads that pass the OCPP schema but exceed platform limits get `PropertyConstraintViolation` instead of being dead-lettered later. The StopTransaction `idTag` is dropped; raw tags never go on the queue.
 3. **Idempotency key** `<ocppVersion>:<stationId>:<connectionId>:<ocppMessageId>:<eventType>`. The payload hash is SHA-256 of canonical JSON (sorted keys) of event type, station and payload.
-4. **Event Processor** (`apps/charging-event-processor`): 20 s long poll, batch 10, concurrency 10, delete only after Control returned 2xx. 409 (unknown transaction), 5xx, other 4xx, network errors and timeouts (10 s) are retried with visibility backoff `min(2 s × 2^(receives-1), 300 s)`. 400 and 422 and unparseable envelopes are rejected: visibility is set to 0 so the redrive policy moves them to the DLQ after `maxReceiveCount` receives.
+4. **Event Processor** (`apps/charging-event-processor`): 20 s long poll, batch 10, concurrency 10, delete only after Control returned 2xx. 409 (unknown transaction), 5xx, other 4xx, network errors and timeouts (10 s) are retried with visibility backoff `min(2 s × 2^(receives-1), 300 s)`. 400 and 422 and unparseable envelopes are rejected: they get the same backoff (a visibility of 0 caused a hot loop against Control, and an endless one on a queue without a DLQ), and the redrive policy moves them to the DLQ after `maxReceiveCount` receives, about 62 s after the first failure. The processor refuses to start on a queue without a `RedrivePolicy`. On stop it lets the last long poll finish and releases what it returned (visibility 0); aborting the poll let the queue hide a message for the full 60 s visibility timeout.
 5. **Inbox.** `messaging.inbox(idempotency_key PK, event_type, payload_hash, outcome, processed_at)`. Inbox row, domain effect and outbox row commit in one transaction. Same key and hash: `duplicate`, no effect. Same key, different hash: 422 `conflicting_event`. A concurrent duplicate waits on the primary key and then sees the committed row.
 6. **StatusNotification** creates the connector if needed and updates status only when its timestamp (station clock, or gateway receive time when absent) is strictly newer; otherwise the outcome is `stale`.
 7. **MeterValues** are flattened into samples and deduplicated on `UNIQUE (session_id, fingerprint)`, the fingerprint being SHA-256 of the normalized sample (instant in UTC, measurand defaulting to `Energy.Active.Import.Register`). Readings arriving after the stop are retained. MeterValues without `transactionId` are acknowledged with outcome `no_transaction` and not stored in Phase 2.
@@ -65,7 +65,17 @@ Project owner (Phase 2 implementation plan approved 2026-12-02).
 
 `GET /api/v1/sessions` (newest first by `transactionId`, filters `stationId`, `state`, cursor `before`), `GET /api/v1/sessions/:id` (meter readings, `energyWh`, `completeness` `Active` or `Complete`), `GET /api/v1/stations/:id/connectors`. For an active session `energyWh` is the latest phase-less `Energy.Active.Import.Register` reading in Wh or kWh minus `meterStart`, or null.
 
-### Later Phase 2 decisions (recorded here, implemented by later pull requests)
+### I. Infrastructure (PR 5)
+
+1. `modules/queue`: SQS Standard queue and DLQ, settings from `infrastructure/config/inbound-queue.json`, shared with the local ElasticMQ queue and the test queues (rule E1, [ENVIRONMENTS](../ENVIRONMENTS.md) section 9): SSE-SQS, visibility 60 s, `maxReceiveCount` 5, retention 4 days (DLQ 14 days), 20 s receive wait, DLQ redrive allowed only from its source queue. `dev` instance: `csms-dev-inbound`.
+2. `modules/ecs-service` supports a service without a listener (`container_port = null`: no port mapping, no ingress) and task-role policy statements.
+3. Task roles: gateway `sqs:SendMessage` only; processor `ReceiveMessage`, `DeleteMessage`, `ChangeMessageVisibility`, `GetQueueAttributes`, all on the inbound queue only. Control has no SQS permission.
+4. The processor reaches Control through the internal ALB (ingress from the processor security group) and SQS through the NAT gateway. No SQS VPC endpoint in `dev` (cost).
+5. Secret container `csms-dev/idtag-pepper`; the value is set out of band.
+6. CI builds and publishes three images; `scripts/deploy-dev.sh` and pause/resume cover three services.
+7. This supersedes the "No SQS ... workers" part of ADR 0001 D11.
+
+### K. RFID storage and authorization status (PR 2)
 
 - **RFID storage (PR 2).** Store `HMAC-SHA256(pepper, idTag)` and a masked hint (`****1A2B`). The pepper comes from `IDTAG_PEPPER` (secret `csms-<env>/idtag-pepper`, at least 32 bytes). Raw tags are never logged or returned.
 - **Authorization (PR 2).** `Accepted` or `Invalid` only. Unknown, blocked, and tags of a deactivated driver return `Invalid` (see F1).
