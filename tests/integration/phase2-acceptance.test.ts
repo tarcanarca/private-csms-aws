@@ -27,7 +27,7 @@ describe('Phase 2 acceptance: authorized session', () => {
 
   beforeAll(async () => {
     db = await createTestDatabase();
-    queue = await createTestQueue({ maxReceiveCount: 3, visibilityTimeoutSeconds: 2 });
+    queue = await createTestQueue();
     control = await startControl(db.pool);
     slowStart = await delayingProxy(control.url, ['/internal/ocpp/start-transaction']);
     gwA = await startGateway(slowStart.url, { startTransactionTimeoutMs: 300 }, { publisher: sqsPublisher(SQS_ENDPOINT, queue.url) });

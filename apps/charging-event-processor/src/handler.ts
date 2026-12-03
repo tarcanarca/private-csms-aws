@@ -30,7 +30,8 @@ export class HttpControlEventsClient implements ControlEventsClient {
  * Maps one queue message to Control and decides its fate.
  * - 200: processed or duplicate -> delete.
  * - 409 (unknown transaction), 5xx, 401/403/429, network error, timeout -> retry with backoff.
- * - 400 / 422 (invalid or conflicting) and unparseable envelopes -> reject: left for the DLQ.
+ * - 400 / 422 (invalid or conflicting) and unparseable envelopes -> reject: backed off like a retry and
+ *   moved to the DLQ by the queue's redrive policy after maxReceiveCount receives.
  */
 export function createEventHandler(control: ControlEventsClient, logger: Logger) {
   return async (body: string, meta: MessageMeta): Promise<HandleResult> => {
@@ -38,7 +39,7 @@ export function createEventHandler(control: ControlEventsClient, logger: Logger)
     try {
       envelope = InboundEventEnvelopeSchema.parse(JSON.parse(body));
     } catch {
-      logger.error(meta, 'invalid envelope; leaving it for the DLQ');
+      logger.error(meta, 'invalid envelope; rejected (DLQ after maxReceiveCount receives)');
       return 'reject';
     }
     let status: number;
@@ -50,7 +51,7 @@ export function createEventHandler(control: ControlEventsClient, logger: Logger)
     }
     if (status >= 200 && status < 300) return 'ack';
     if (status === 400 || status === 422) {
-      logger.error({ ...meta, status }, 'event refused by control; leaving it for the DLQ');
+      logger.error({ ...meta, status }, 'event refused by control; rejected (DLQ after maxReceiveCount receives)');
       return 'reject';
     }
     logger.warn({ ...meta, status }, 'event not processed; will retry');

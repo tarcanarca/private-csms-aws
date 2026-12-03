@@ -30,6 +30,7 @@ npm run lint              # eslint
 npm run test:unit         # no database needed
 npm run db:up             # start PostgreSQL and ElasticMQ (docker compose)
 npm run test:integration  # needs db:up
+npm run local:up          # full local environment: install, build, containers, migrate, seed, start the 3 services
 ```
 
 ## Workflow rules
@@ -40,8 +41,9 @@ Source of truth: [docs/DELIVERY.md](docs/DELIVERY.md) section 9. Same IDs; updat
 - **W2.** Verify the change with the methods explicitly provided for it. If none are provided, run the existing tests. Do this before opening a pull request.
 - **W3.** Open a GitHub pull request after verification. A human reviews every pull request before merge, including AI-assisted ones.
 - **W4.** Every architectural change gets an ADR in `docs/adr/`.
-- **W5.** When W1 to W4, L1, L2 or P1 change, update `docs/DELIVERY.md`, the Steering_Files in `.kiro/steering/` and `AGENTS.md` in the same pull request.
+- **W5.** When W1 to W4, L1, L2, P1 or E1 change, update `docs/DELIVERY.md`, the Steering_Files in `.kiro/steering/` and `AGENTS.md` in the same pull request.
 - **R1.** A change to retry, idempotency, locking, timeout or capacity behaviour updates [RELIABILITY](docs/RELIABILITY.md) in the same pull request.
+- **E1.** Non-production environments, emulators and test infrastructure use the same applicable resource configuration as production. A change to a production resource configuration is applied to every mock, emulator and non-production copy in the same pull request. Any exception is documented in the deviating configuration or code, with the reason. Details: [docs/ENVIRONMENTS.md](docs/ENVIRONMENTS.md) section 9.
 - **L1.** Use pessimistic locking (`SELECT ... FOR UPDATE`) for short per-station serialization, such as boot handling across gateway replicas.
 - **L2.** Use optimistic row-version locking for low-contention updates.
 - **P1.** Application and domain code depend on repository ports, not on database clients.

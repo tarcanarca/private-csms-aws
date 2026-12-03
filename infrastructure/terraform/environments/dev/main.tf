@@ -3,6 +3,7 @@ locals {
   # See docs/DEV-PAUSE-RESUME.md. Paused removes only stateless hourly-billed resources.
   ecs_desired_count = var.paused ? 0 : var.ecs_desired_count
   nat_gateway_count = var.paused ? 0 : 1
+  inbound_queue     = jsondecode(file("${path.module}/../../../config/inbound-queue.json"))
 }
 
 module "network" {
@@ -34,9 +35,15 @@ resource "aws_secretsmanager_secret" "operator_api_token" { name = "${local.name
 resource "aws_secretsmanager_secret" "idtag_pepper" { name = "${local.name}/idtag-pepper" }
 
 # Async inbound OCPP events: gateway -> queue -> event processor -> Control (ADR 0006 Q).
+# Shared with the local ElasticMQ queue and the test queues (environment parity rule E1, docs/ENVIRONMENTS.md).
 module "inbound_queue" {
-  source = "../../modules/queue"
-  name   = "${local.name}-inbound"
+  source                        = "../../modules/queue"
+  name                          = "${local.name}-inbound"
+  visibility_timeout_seconds    = local.inbound_queue.visibilityTimeoutSeconds
+  receive_wait_time_seconds     = local.inbound_queue.receiveWaitTimeSeconds
+  max_receive_count             = local.inbound_queue.maxReceiveCount
+  message_retention_seconds     = local.inbound_queue.messageRetentionSeconds
+  dlq_message_retention_seconds = local.inbound_queue.dlqMessageRetentionSeconds
 }
 
 module "public_alb" {

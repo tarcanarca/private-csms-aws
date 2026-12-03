@@ -176,7 +176,7 @@ This section is the source of truth. The condensed copies in `.kiro/steering/` a
 
 ### W5. Keep the rule copies in sync
 
-- **Rule:** When W1 to W4, L1, L2 or P1 change, update this document, the Steering_Files in `.kiro/steering/` and `AGENTS.md` in the same pull request.
+- **Rule:** When W1 to W4, L1, L2, P1 or E1 change, update this document, the Steering_Files in `.kiro/steering/` and `AGENTS.md` in the same pull request.
 - **Rationale:** Humans and agents read different files. If the copies drift, they follow different rules.
 - **Source requirement:** 6.8
 
@@ -185,6 +185,12 @@ This section is the source of truth. The condensed copies in `.kiro/steering/` a
 - **Rule:** A change to retry, idempotency, locking, timeout or capacity behaviour updates [RELIABILITY](RELIABILITY.md) in the same pull request.
 - **Rationale:** Reliability claims are only trustworthy if they track the code that produces the behaviour.
 - **Source requirement:** 5.7
+
+### E1. Environment configuration parity
+
+- **Rule:** Non-production environments, emulators and test infrastructure use the same applicable resource configuration as production. A change to a production resource configuration is applied to every mock, emulator and non-production copy in the same pull request. Any exception is documented in the deviating configuration or code, with the reason.
+- **Rationale:** Behaviour that depends on configuration, such as a dead-letter queue stopping a poison message, must be visible locally and in tests, not discovered in production. Full specification, current exceptions and checklist: [ENVIRONMENTS](ENVIRONMENTS.md) section 9.
+- **Source requirement:** owner specification, 2026-12-03
 
 ### L1. Pessimistic locking for short per-station serialization
 

@@ -11,6 +11,7 @@ Related: [DELIVERY](DELIVERY.md) (CI gates and the change workflow), [ENVIRONMEN
 | Location | Purpose | Vitest project | Runs where | Status |
 |---|---|---|---|---|
 | `*.test.ts` next to source (`packages/**/src`, `apps/**/src`) | Pure logic and unit behavior, including services against in-memory repository fakes (rule P1) | `unit` | local, CI job `node` | Exists (for example `session.test.ts`, `station-service.test.ts`, `consumer.test.ts`) |
+| `tests/parity` | Environment parity (rule E1): the local ElasticMQ queue, Terraform and the test queues use the shared production queue definition in `infrastructure/config/` | `unit` | local, CI | Exists |
 | `tests/protocol` | OCPP 1.6 schema and contract tests (BootNotification, Heartbeat, Authorize, StartTransaction) and vendored schema provenance | `unit` | local, CI | Exists. OCPP 2.0.1 is not covered. |
 | `tests/integration` | Gateway, Control and Event Processor with a real PostgreSQL and ElasticMQ: boot flow across two gateway replicas, connectivity, access and Authorize, StartTransaction recovery, async pipeline (duplicates, ordering, DLQ), read API, and the Phase 2 acceptance test (`phase2-acceptance.test.ts`) | `integration` | local (Compose), CI (service containers) | Exists |
 | `tests/reliability` | Failure paths: commit failure, database down, control service unreachable, response loss after commit, protocol abuse, connection lifecycle and drain | `integration` | local today | Exists (1 file, `failures.test.ts`). Runs against local fakes and fault injection, not against AWS. |
@@ -22,6 +23,7 @@ Notes:
 
 - `tests/reliability` runs in the `integration` project, so `npm run test:integration` includes it.
 - `tests/integration` and `tests/reliability` need PostgreSQL. `tests/support/db.ts` fails with an error, and does not skip, when the database is unreachable. It reads `TEST_DATABASE_ADMIN_URL` and defaults to `postgres://csms:csms@localhost:5433/postgres`.
+- Test queues are created from `infrastructure/config/inbound-queue.json` with the production redrive policy, visibility and receive wait (rule E1, [ENVIRONMENTS](ENVIRONMENTS.md) section 9). Exceptions are documented in `tests/support/sqs.ts` and `tests/support/stack.ts`.
 - The async pipeline tests need ElasticMQ. `tests/support/sqs.ts` fails, and does not skip, when it is unreachable. It reads `TEST_SQS_ENDPOINT` and defaults to `http://127.0.0.1:9324`.
 
 ## Local versus cloud tests

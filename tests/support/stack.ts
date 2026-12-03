@@ -87,7 +87,11 @@ export function sqsPublisher(endpoint: string, queueUrl: string): InboundPublish
   return new SqsInboundPublisher(createSqsClient({ region: 'elasticmq', endpoint }), queueUrl, 2_000);
 }
 
-/** Event Processor wired to a test queue, with short polls and backoff so tests run fast. */
+/**
+ * Event Processor wired to a test queue. Parity exception (rule E1): long poll 1 s and backoff 1 s instead of
+ * 20 s and 2 s to 300 s, so tests finish in seconds. These are consumer settings, not queue settings; the queue
+ * itself is configured like production (tests/support/sqs.ts).
+ */
 export function startProcessor(
   endpoint: string,
   queueUrl: string,

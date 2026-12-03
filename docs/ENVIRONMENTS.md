@@ -110,11 +110,48 @@ Only values found in the repository are listed.
 | RDS deletion protection and final snapshot | Not applicable | Off, follows `db_multi_az` | On when `db_multi_az` is `true` | `modules/database` |
 | ALB deletion protection | Not applicable | `false` | The module comment says set `true` in prod | `modules/alb` |
 | ECS desired count | Not applicable | `2` (`ecs_desired_count`) per service, `0` when `paused` | To be decided | `environments/dev` |
-| Inbound queue | ElasticMQ (`docker-compose.yml`), queues created by tests or by hand | SQS `csms-dev-inbound` + `csms-dev-inbound-dlq`, SSE-SQS, visibility 60 s, `maxReceiveCount` 5, retention 4 d / 14 d | To be decided | `modules/queue`, `environments/dev/main.tf` |
+| Inbound queue | ElasticMQ `csms-local-inbound` + `csms-local-inbound-dlq` from `infrastructure/local/elasticmq.conf`; tests create their own pair with the same settings. Same visibility, receive wait and `maxReceiveCount` as `dev` (rule E1, section 9) | SQS `csms-dev-inbound` + `csms-dev-inbound-dlq`, SSE-SQS, visibility 60 s, `maxReceiveCount` 5, retention 4 d / 14 d | To be decided | `modules/queue`, `environments/dev/main.tf` |
 | `IDTAG_PEPPER` | Any value of at least 32 bytes | Secret `csms-dev/idtag-pepper`, value set out of band | Its own secret; never shared with `dev` | `apps/charging-control/src/config.ts`, `environments/dev/main.tf` |
 | CloudWatch log retention | Not applicable | 30 days | To be decided | `modules/ecs-service` |
 
-## 9. Deviations
+## 9. Configuration parity (rule E1)
+
+Source of truth for rule E1 (listed with the workflow rules in [DELIVERY](DELIVERY.md) section 9). Owner-approved specification, 2026-12-03:
+
+All non-production environments that simulate, mock, or emulate production infrastructure must use the same applicable resource configuration as production.
+
+This includes:
+
+- Automated test mocks and test infrastructure
+- Local development environments
+- Development, staging, and other non-production environments
+- Infrastructure emulators, such as ElasticMQ queues
+
+When a production resource configuration is added, changed, or removed, the equivalent configuration must be applied to every relevant mock, emulator, and non-production resource.
+
+For example, if a production Amazon SQS queue defines a `RedrivePolicy` with a dead-letter queue and maximum receive count, the corresponding ElasticMQ queue used locally and in tests must define the same `RedrivePolicy` behavior.
+
+Configuration may differ only where the difference is intentional and required by the environment. Any exception must be documented in the configuration or accompanying code, including why production parity is not applicable.
+
+### How this repository applies it
+
+- **One definition per resource.** A production resource whose settings are emulated elsewhere keeps them in one file under `infrastructure/config/`. Terraform reads it with `jsondecode(file(...))`; emulator configuration and test helpers are derived from or checked against it.
+- **Automated check.** `tests/parity/` (unit project, runs in CI) fails when an emulator or test copy drifts from the shared file.
+- **Fail fast.** Where a missing setting would change behaviour silently, the application checks it at startup. The Event Processor refuses to start on a queue without a `RedrivePolicy`.
+- **Exceptions** are written next to the configuration that deviates and listed below.
+
+| Resource | Shared definition | Copies | Documented exceptions |
+|---|---|---|---|
+| Inbound queue and DLQ (`csms-<env>-inbound`) | `infrastructure/config/inbound-queue.json` | `environments/dev/main.tf` (Terraform), `infrastructure/local/elasticmq.conf` (local), `tests/support/sqs.ts` (tests) | Message retention: ElasticMQ 1.x ignores it; local queues live in memory only. SSE-SQS and the DLQ redrive-allow policy: not offered by ElasticMQ. Names: `csms-local-...` locally, a random name per test file. Test consumers poll for 1 s and back off 1 s instead of 20 s and 2 s to 300 s (consumer settings, not queue settings) so tests run in seconds. CI's ElasticMQ service container has no config file because GitHub starts services before checkout; tests create their queues from the shared file instead. |
+
+Checklist when a production resource setting is added, changed or removed:
+
+1. Change the shared definition (or create one under `infrastructure/config/` for a newly emulated resource).
+2. Apply it to every copy in the table: Terraform, local emulator configuration, test helpers.
+3. Extend the parity test so the new setting is checked.
+4. If a copy cannot follow, document the exception in that file and in the table above, with the reason.
+
+## 10. Deviations
 
 Aside, for readers who compare this document with the original environment proposal and the requirements text:
 
@@ -122,7 +159,7 @@ Aside, for readers who compare this document with the original environment propo
 - All AWS environments sit in one account (section 3). Isolation comes from the dimensions in section 4.
 - Artifact promotion by digest and the remote state backend are described as planned because neither exists yet.
 
-## 10. Related
+## 11. Related
 
 - [architecture](architecture.md)
 - [DELIVERY](DELIVERY.md)

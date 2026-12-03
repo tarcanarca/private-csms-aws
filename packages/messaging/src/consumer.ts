@@ -1,6 +1,7 @@
 import {
   ChangeMessageVisibilityCommand,
   DeleteMessageCommand,
+  GetQueueAttributesCommand,
   ReceiveMessageCommand,
   type Message,
   type SQSClient,
@@ -11,8 +12,9 @@ import type { Logger } from '@csms/observability';
  * What to do with a message after handling it:
  * - `ack`: processed (or a known duplicate). Delete it.
  * - `retry`: transient failure. Keep it, hide it for a backoff that grows with the receive count.
- * - `reject`: permanent failure. Keep it and make it visible again at once, so the redrive policy
- *   moves it to the DLQ after maxReceiveCount receives instead of after maxReceiveCount backoffs.
+ * - `reject`: permanent failure. Same backoff as `retry`, so a poison message never spins in a hot
+ *   loop against Control; the queue's redrive policy moves it to the DLQ after maxReceiveCount
+ *   receives. The two results differ only in how they are logged.
  */
 export type HandleResult = 'ack' | 'retry' | 'reject';
 
@@ -50,7 +52,6 @@ export class QueueConsumer {
   private inFlight = 0;
   private readonly idle = new Set<() => void>();
   private loop: Promise<void> | undefined;
-  private abort: AbortController | undefined;
   private readonly o: Required<QueueConsumerOptions>;
 
   constructor(
@@ -75,10 +76,14 @@ export class QueueConsumer {
     this.loop = this.run();
   }
 
-  /** Stop receiving, then wait for messages already being handled. */
+  /**
+   * Stop receiving, then wait for messages already being handled. Takes up to waitTimeSeconds longer:
+   * the last long poll is allowed to finish instead of being aborted, because the queue may still hand
+   * messages to an abandoned poll and hide them for the full visibility timeout. Messages that poll
+   * returns are released at once (visibility 0) for another consumer.
+   */
   async stop(): Promise<void> {
     this.running = false;
-    this.abort?.abort();
     await this.loop;
     while (this.inFlight > 0) await new Promise<void>((r) => this.idle.add(r));
   }
@@ -92,7 +97,6 @@ export class QueueConsumer {
       }
       let messages: Message[];
       try {
-        this.abort = new AbortController();
         const res = await this.client.send(
           new ReceiveMessageCommand({
             QueueUrl: this.o.queueUrl,
@@ -100,9 +104,12 @@ export class QueueConsumer {
             WaitTimeSeconds: this.o.waitTimeSeconds,
             MessageSystemAttributeNames: ['ApproximateReceiveCount'],
           }),
-          { abortSignal: this.abort.signal },
         );
         messages = res.Messages ?? [];
+        if (!this.running) {
+          await this.release(messages);
+          break;
+        }
       } catch (err) {
         if (!this.running) break;
         this.logger.warn({ err: (err as Error).message }, 'receive failed; backing off');
@@ -120,6 +127,16 @@ export class QueueConsumer {
     }
   }
 
+  private async release(messages: Message[]): Promise<void> {
+    await Promise.all(
+      messages.map((m) =>
+        this.client
+          .send(new ChangeMessageVisibilityCommand({ QueueUrl: this.o.queueUrl, ReceiptHandle: m.ReceiptHandle, VisibilityTimeout: 0 }))
+          .catch((err: unknown) => this.logger.warn({ messageId: m.MessageId, err: (err as Error).message }, 'could not release message on stop')),
+      ),
+    );
+  }
+
   private async handle(m: Message): Promise<void> {
     const receiveCount = Number(m.Attributes?.ApproximateReceiveCount ?? '1');
     const meta: MessageMeta = { messageId: m.MessageId ?? '', receiveCount };
@@ -134,8 +151,7 @@ export class QueueConsumer {
       if (result === 'ack') {
         await this.client.send(new DeleteMessageCommand({ QueueUrl: this.o.queueUrl, ReceiptHandle: m.ReceiptHandle }));
       } else {
-        const seconds =
-          result === 'reject' ? 0 : retryVisibilitySeconds(receiveCount, this.o.backoffBaseSeconds, this.o.backoffMaxSeconds);
+        const seconds = retryVisibilitySeconds(receiveCount, this.o.backoffBaseSeconds, this.o.backoffMaxSeconds);
         await this.client.send(
           new ChangeMessageVisibilityCommand({
             QueueUrl: this.o.queueUrl,
@@ -143,11 +159,44 @@ export class QueueConsumer {
             VisibilityTimeout: seconds,
           }),
         );
-        this.logger.warn({ ...meta, result, visibilitySeconds: seconds }, 'message not processed');
+        const level = result === 'reject' ? 'error' : 'warn';
+        this.logger[level](
+          { ...meta, result, visibilitySeconds: seconds },
+          result === 'reject' ? 'message rejected; it moves to the DLQ after maxReceiveCount receives' : 'message not processed; will retry',
+        );
       }
     } catch (err) {
       // Delete or visibility change failed: the message reappears after the queue's visibility timeout.
       this.logger.warn({ ...meta, result, err: (err as Error).message }, 'could not settle message');
     }
   }
+}
+
+export class MissingRedrivePolicyError extends Error {
+  constructor(queueUrl: string) {
+    super(
+      `Queue ${queueUrl} has no RedrivePolicy (dead-letter queue). Without it a message that keeps failing is ` +
+        'redelivered forever. Configure the queue like production (see infrastructure/config/inbound-queue.json).',
+    );
+    this.name = 'MissingRedrivePolicyError';
+  }
+}
+
+/**
+ * Fail fast when the queue has no dead-letter queue. The consumer relies on the redrive policy to stop
+ * redelivering messages it rejects or cannot process (ADR 0006 Q4).
+ */
+export async function assertRedrivePolicy(
+  client: SQSClient,
+  queueUrl: string,
+): Promise<{ deadLetterTargetArn: string; maxReceiveCount: number }> {
+  const res = await client.send(new GetQueueAttributesCommand({ QueueUrl: queueUrl, AttributeNames: ['RedrivePolicy'] }));
+  const raw = res.Attributes?.['RedrivePolicy'];
+  if (!raw) throw new MissingRedrivePolicyError(queueUrl);
+  const policy = JSON.parse(raw) as { deadLetterTargetArn?: string; maxReceiveCount?: number | string };
+  const maxReceiveCount = Number(policy.maxReceiveCount);
+  if (!policy.deadLetterTargetArn || !Number.isInteger(maxReceiveCount) || maxReceiveCount < 1) {
+    throw new MissingRedrivePolicyError(queueUrl);
+  }
+  return { deadLetterTargetArn: policy.deadLetterTargetArn, maxReceiveCount };
 }
