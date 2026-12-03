@@ -29,7 +29,7 @@ import {
   PgStationRepository,
   type Pool,
 } from '@csms/persistence';
-import Fastify, { type FastifyBaseLogger, type FastifyInstance } from 'fastify';
+import Fastify, { LogController, type FastifyBaseLogger, type FastifyInstance } from 'fastify';
 import { ZodError, z } from 'zod';
 import type { ControlConfig } from './config.js';
 import { AccessService } from './access-service.js';
@@ -68,7 +68,12 @@ export function buildApp(deps: {
   const sessions = new SessionService(new PgSessionRepository(pool), access);
   const inbound = new InboundEventService(new PgInboundEventRepository(pool));
   const sessionQueries = new SessionQueryService(new PgSessionReadRepository(pool));
-  const app = Fastify({ loggerInstance: logger as unknown as FastifyBaseLogger, bodyLimit: 64 * 1024 });
+  const app = Fastify({
+    loggerInstance: logger as unknown as FastifyBaseLogger,
+    bodyLimit: 64 * 1024,
+    // Load balancer health checks would otherwise log two lines per probe.
+    logController: new LogController({ disableRequestLogging: (req) => req.url === '/healthz' }),
+  });
 
   app.addHook('onRequest', async (req, reply) => {
     const path = req.url.split('?')[0] ?? '';
