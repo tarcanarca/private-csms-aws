@@ -1,5 +1,7 @@
-import type { ConnectorView, SessionDetailView, SessionView } from '@csms/contracts';
+import type { ConnectorView, SessionDetailView, SessionListView, SessionView } from '@csms/contracts';
 import {
+  encodeSessionCursor,
+  sessionCompleteness,
   sessionEnergyWh,
   type SessionListFilter,
   type SessionReadRepository,
@@ -10,8 +12,13 @@ import {
 export class SessionQueryService {
   constructor(private readonly repo: SessionReadRepository) {}
 
-  async list(filter: SessionListFilter): Promise<SessionView[]> {
-    return (await this.repo.listSessions(filter)).map((s) => view(s, s.stop ? sessionEnergyWh(s, []) : null));
+  async list(filter: SessionListFilter): Promise<SessionListView> {
+    const rows = await this.repo.listSessions(filter);
+    const last = rows.at(-1);
+    return {
+      items: rows.map((s) => view(s, s.stop ? sessionEnergyWh(s, []) : null)),
+      nextBefore: last && rows.length === filter.limit ? encodeSessionCursor({ startedAt: last.startedAt, id: last.id }) : null,
+    };
   }
 
   async get(id: string): Promise<SessionDetailView | null> {
@@ -29,6 +36,7 @@ export class SessionQueryService {
         context: m.context,
         value: m.value,
       })),
+      missingSeqNos: [],
     };
   }
 
@@ -40,13 +48,15 @@ export class SessionQueryService {
 function view(s: StoredSession, energyWh: number | null): SessionView {
   return {
     id: s.id,
+    ocppVersion: s.ocppVersion,
     transactionId: s.transactionId,
     stationId: s.stationId,
+    evseId: s.evseId,
     connectorId: s.connectorId,
     idTagHint: s.idTagHint,
     authorizationStatus: s.authorizationStatus,
     state: s.state,
-    completeness: s.state === 'Completed' ? 'Complete' : 'Active',
+    completeness: sessionCompleteness(s),
     startedAt: s.startedAt,
     stoppedAt: s.stop?.stoppedAt ?? null,
     meterStartWh: s.meterStartWh,

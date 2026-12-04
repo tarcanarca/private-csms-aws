@@ -20,7 +20,7 @@ import {
 } from '@csms/domain-access';
 import type { Logger } from '@csms/observability';
 import { StationAlreadyExistsError } from '@csms/domain-stations';
-import { ConflictingEventError, UnknownTransactionError } from '@csms/domain-sessions';
+import { ConflictingEventError, decodeSessionCursor, UnknownTransactionError } from '@csms/domain-sessions';
 import {
   PgAccessRepository,
   PgInboundEventRepository,
@@ -238,19 +238,21 @@ export function buildApp(deps: {
     const q = z
       .object({
         limit: z.coerce.number().int().min(1).max(200).default(50),
-        before: z.coerce.number().int().optional(),
+        // Opaque keyset cursor from `nextBefore` (ADR 0007 R1).
+        before: z
+          .string()
+          .transform((raw, ctx) => decodeSessionCursor(raw) ?? (ctx.addIssue({ code: 'custom', message: 'invalid cursor' }), z.NEVER))
+          .optional(),
         stationId: StationIdSchema.optional(),
         state: z.enum(['Active', 'Completed']).optional(),
       })
       .parse(req.query);
-    return {
-      items: await sessionQueries.list({
-        limit: q.limit,
-        ...(q.before !== undefined && { beforeTransactionId: q.before }),
-        ...(q.stationId !== undefined && { stationId: q.stationId }),
-        ...(q.state !== undefined && { state: q.state }),
-      }),
-    };
+    return sessionQueries.list({
+      limit: q.limit,
+      ...(q.before !== undefined && { before: q.before }),
+      ...(q.stationId !== undefined && { stationId: q.stationId }),
+      ...(q.state !== undefined && { state: q.state }),
+    });
   });
   app.get('/api/v1/sessions/:id', async (req, reply) => {
     const { id } = idParam.parse(req.params);

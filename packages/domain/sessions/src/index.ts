@@ -10,6 +10,7 @@ import type {
 } from '@csms/contracts';
 
 export * from './ports.js';
+import type { StoredStop } from './ports.js';
 
 export type SessionState = 'Active' | 'Completed';
 
@@ -198,17 +199,19 @@ export function payloadHash(value: unknown): string {
   return createHash('sha256').update(canonicalJson(value)).digest('hex');
 }
 
-export type Completeness = 'Active' | 'Complete';
+export type { Completeness } from '@csms/contracts';
 
 /**
- * Energy in Wh. Completed: meterStop - meterStart. Active: the latest energy register reading
- * (Wh or kWh) minus meterStart, or null when there is none.
+ * Energy in Wh. With a stop meter value: meterStop - meterStart. Otherwise the latest energy register reading
+ * (Wh or kWh) minus meterStart, or null when there is none. Null when meterStart is unknown (2.0.1 Started
+ * without an energy reading).
  */
 export function sessionEnergyWh(
-  s: { meterStartWh: number; stop: SessionStop | null },
+  s: { meterStartWh: number | null; stop: SessionStop | StoredStop | null },
   samples: readonly Pick<MeterSample, 'measurand' | 'unit' | 'valueNumeric' | 'sampledAt' | 'phase'>[],
 ): number | null {
-  if (s.stop) return s.stop.meterStopWh - s.meterStartWh;
+  if (s.meterStartWh === null) return null;
+  if (s.stop && s.stop.meterStopWh !== null) return s.stop.meterStopWh - s.meterStartWh;
   let latest: { at: number; wh: number } | null = null;
   for (const m of samples) {
     if (m.measurand !== DEFAULT_MEASURAND || m.valueNumeric === null || m.phase !== null) continue;
@@ -219,4 +222,32 @@ export function sessionEnergyWh(
     if (!latest || at >= latest.at) latest = { at, wh };
   }
   return latest ? Math.round(latest.wh - s.meterStartWh) : null;
+}
+
+/** Keyset position in the session list: newest `startedAt` first, then `id` (ADR 0007 R1). */
+export interface SessionCursor {
+  startedAt: string;
+  id: string;
+}
+
+const CURSOR_UUID = /^[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$/i;
+
+/** Opaque to clients: base64url of `<ISO startedAt>|<id>`. */
+export function encodeSessionCursor(c: SessionCursor): string {
+  return Buffer.from(`${c.startedAt}|${c.id}`, 'utf8').toString('base64url');
+}
+
+/** Null for anything that is not a cursor produced by `encodeSessionCursor`. */
+export function decodeSessionCursor(raw: string): SessionCursor | null {
+  if (!/^[A-Za-z0-9_-]{1,200}$/.test(raw)) return null;
+  const [startedAt, id, extra] = Buffer.from(raw, 'base64url').toString('utf8').split('|');
+  if (extra !== undefined || !startedAt || !id || !CURSOR_UUID.test(id)) return null;
+  const at = Date.parse(startedAt);
+  if (Number.isNaN(at) || new Date(at).toISOString() !== startedAt) return null;
+  return { startedAt, id };
+}
+
+/** Completeness of a stored session. 2.0.1 gap detection extends this in a later Phase 3 pull request. */
+export function sessionCompleteness(s: { state: SessionState }): 'Active' | 'Complete' {
+  return s.state === 'Completed' ? 'Complete' : 'Active';
 }

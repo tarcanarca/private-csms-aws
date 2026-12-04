@@ -1,4 +1,4 @@
-import type { ConnectorStatus, ConnectorView } from '@csms/contracts';
+import type { AnyConnectorStatus, ConnectorView, OcppVersion } from '@csms/contracts';
 import type {
   MeterSample,
   SessionListFilter,
@@ -10,40 +10,48 @@ import type { Pool } from './db.js';
 
 interface Row {
   id: string;
-  transaction_id: number;
+  ocpp_version: OcppVersion;
+  transaction_id: string;
   station_id: string;
-  connector_id: number;
-  id_tag_hint: string;
-  authorization_status: 'Accepted' | 'Invalid';
+  evse_id: number | null;
+  connector_id: number | null;
+  id_tag_hint: string | null;
+  authorization_status: 'Accepted' | 'Invalid' | null;
   state: SessionState;
   started_at: Date;
-  meter_start_wh: string;
+  meter_start_wh: string | null;
   stopped_at: Date | null;
   meter_stop_wh: string | null;
   stop_reason: string | null;
 }
 
-// id_tag_hash is deliberately not selected.
-const COLUMNS = `id, transaction_id, station_id, connector_id, id_tag_hint, authorization_status, state,
-  started_at, meter_start_wh, stopped_at, meter_stop_wh, stop_reason`;
+// id_tag_hash is deliberately not selected. One shape for both versions (ADR 0007 R1).
+const COLUMNS = `id, ocpp_version, COALESCE(external_transaction_id, transaction_id::text) AS transaction_id, station_id,
+  evse_id, CASE WHEN ocpp_version = '1.6' THEN connector_id ELSE evse_connector_id END AS connector_id,
+  id_tag_hint, authorization_status, state, started_at, meter_start_wh, stopped_at, meter_stop_wh, stop_reason`;
 
 const UUID = /^[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$/i;
 
 function toStored(r: Row): StoredSession {
   return {
     id: r.id,
+    ocppVersion: r.ocpp_version,
     transactionId: r.transaction_id,
     stationId: r.station_id,
+    evseId: r.evse_id,
     connectorId: r.connector_id,
     idTagHint: r.id_tag_hint,
     authorizationStatus: r.authorization_status,
     state: r.state,
     startedAt: r.started_at.toISOString(),
-    meterStartWh: Number(r.meter_start_wh),
-    stop:
-      r.stopped_at && r.meter_stop_wh !== null
-        ? { stoppedAt: r.stopped_at.toISOString(), meterStopWh: Number(r.meter_stop_wh), reason: r.stop_reason }
-        : null,
+    meterStartWh: r.meter_start_wh === null ? null : Number(r.meter_start_wh),
+    stop: r.stopped_at
+      ? {
+          stoppedAt: r.stopped_at.toISOString(),
+          meterStopWh: r.meter_stop_wh === null ? null : Number(r.meter_stop_wh),
+          reason: r.stop_reason,
+        }
+      : null,
   };
 }
 
@@ -52,12 +60,13 @@ export class PgSessionReadRepository implements SessionReadRepository {
 
   async listSessions(f: SessionListFilter): Promise<StoredSession[]> {
     const { rows } = await this.pool.query<Row>(
+      // Keyset on (started_at DESC, id ASC), the order of index charging_session_started.
       `SELECT ${COLUMNS} FROM session.charging_session
-        WHERE ($1::int IS NULL OR transaction_id < $1)
-          AND ($2::text IS NULL OR station_id = $2)
-          AND ($3::text IS NULL OR state = $3)
-        ORDER BY transaction_id DESC LIMIT $4`,
-      [f.beforeTransactionId ?? null, f.stationId ?? null, f.state ?? null, f.limit],
+        WHERE ($1::timestamptz IS NULL OR started_at < $1 OR (started_at = $1 AND id > $2::uuid))
+          AND ($3::text IS NULL OR station_id = $3)
+          AND ($4::text IS NULL OR state = $4)
+        ORDER BY started_at DESC, id ASC LIMIT $5`,
+      [f.before?.startedAt ?? null, f.before?.id ?? null, f.stationId ?? null, f.state ?? null, f.limit],
     );
     return rows.map(toStored);
   }
@@ -102,19 +111,28 @@ export class PgSessionReadRepository implements SessionReadRepository {
   async listConnectors(stationId: string): Promise<ConnectorView[] | null> {
     const exists = await this.pool.query('SELECT 1 FROM station.station WHERE station_id = $1', [stationId]);
     if (!exists.rowCount) return null;
+    // 1.6 connectors and 2.0.1 EVSE connectors in one list (ADR 0007 T5b). No mapping between them (F4).
     const { rows } = await this.pool.query<{
+      ocpp_version: OcppVersion;
+      evse_id: number | null;
       connector_id: number;
-      status: ConnectorStatus | null;
+      status: AnyConnectorStatus | null;
       error_code: string | null;
       info: string | null;
       vendor_error_code: string | null;
       status_at: Date | null;
     }>(
-      `SELECT connector_id, status, error_code, info, vendor_error_code, status_at
-         FROM station.connector WHERE station_id = $1 ORDER BY connector_id`,
+      `SELECT '1.6' AS ocpp_version, NULL::int AS evse_id, connector_id, status, error_code, info, vendor_error_code, status_at
+         FROM station.connector WHERE station_id = $1
+       UNION ALL
+       SELECT '2.0.1', evse_id, connector_id, status, NULL, NULL, NULL, status_at
+         FROM station.evse_connector WHERE station_id = $1
+       ORDER BY 1, 2 NULLS FIRST, 3`,
       [stationId],
     );
     return rows.map((r) => ({
+      ocppVersion: r.ocpp_version,
+      evseId: r.evse_id,
       connectorId: r.connector_id,
       status: r.status,
       errorCode: r.error_code,

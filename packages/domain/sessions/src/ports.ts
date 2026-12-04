@@ -1,10 +1,11 @@
 /** Repository port for the session module (rule P1, ADR 0003). */
-import type { ConnectorView } from '@csms/contracts';
+import type { ConnectorView, OcppVersion } from '@csms/contracts';
 import type {
   MeterSample,
   NewSession,
   OutboxEvent,
   SessionNaturalKey,
+  SessionCursor,
   SessionRecord,
   SessionState,
   SessionStop,
@@ -92,24 +93,34 @@ export class ConflictingEventError extends Error {
   }
 }
 
-/** Stored session as read for the operator API (no tag hash). */
+/** End of a session as read for the operator API. A 2.0.1 `Ended` may carry no energy reading. */
+export interface StoredStop {
+  stoppedAt: string;
+  meterStopWh: number | null;
+  reason: string | null;
+}
+
+/** Stored session as read for the operator API (no tag hash), for both protocol versions (ADR 0007 R1). */
 export interface StoredSession {
   id: string;
-  transactionId: number;
+  ocppVersion: OcppVersion;
+  /** 1.6 integer as a string, or the 2.0.1 station transaction id. */
+  transactionId: string;
   stationId: string;
-  connectorId: number;
-  idTagHint: string;
-  authorizationStatus: 'Accepted' | 'Invalid';
+  evseId: number | null;
+  connectorId: number | null;
+  idTagHint: string | null;
+  authorizationStatus: 'Accepted' | 'Invalid' | null;
   state: SessionState;
   startedAt: string;
-  meterStartWh: number;
-  stop: SessionStop | null;
+  meterStartWh: number | null;
+  stop: StoredStop | null;
 }
 
 export interface SessionListFilter {
   limit: number;
-  /** Cursor: return sessions with a smaller transactionId. */
-  beforeTransactionId?: number;
+  /** Keyset cursor: return sessions after this position in (startedAt DESC, id ASC) order. */
+  before?: SessionCursor;
   stationId?: string;
   state?: SessionState;
 }

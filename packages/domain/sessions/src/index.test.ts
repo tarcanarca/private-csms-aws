@@ -1,6 +1,8 @@
 import type { StartTransactionRequest } from '@csms/contracts';
 import { describe, expect, it } from 'vitest';
 import {
+  decodeSessionCursor,
+  encodeSessionCursor,
   decideStop,
   isNewerStatus,
   payloadHash,
@@ -102,4 +104,22 @@ describe('sessionEnergyWh', () => {
   it('is null while active without an energy reading', () => {
     expect(sessionEnergyWh({ meterStartWh: 1000, stop: null }, [])).toBeNull();
   });
+  it('is null when meterStart is unknown (2.0.1 Started without a reading)', () => {
+    expect(sessionEnergyWh({ meterStartWh: null, stop: { stoppedAt: 'x', meterStopWh: 4500, reason: null } }, [])).toBeNull();
+  });
+  it('falls back to the latest reading when the stop has no meter value', () => {
+    const samples = [sample(1800, 'Wh', '2026-12-02T10:00:00Z')];
+    expect(sessionEnergyWh({ meterStartWh: 1000, stop: { stoppedAt: 'x', meterStopWh: null, reason: null } }, samples)).toBe(800);
+  });
+});
+
+describe('session cursor (ADR 0007 R1)', () => {
+  const c = { startedAt: '2026-12-02T10:00:00.000Z', id: '11111111-1111-4111-8111-111111111111' };
+  it('round-trips', () => {
+    expect(decodeSessionCursor(encodeSessionCursor(c))).toEqual(c);
+  });
+  it.each(['', '12', 'not base64!', Buffer.from('x|y').toString('base64url'), Buffer.from(`2026-12-02T10:00:00Z|${c.id}`).toString('base64url'), Buffer.from(`${c.startedAt}|${c.id}|z`).toString('base64url')])(
+    'rejects %j',
+    (raw) => expect(decodeSessionCursor(raw)).toBeNull(),
+  );
 });
