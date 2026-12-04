@@ -1,4 +1,5 @@
 import type { InboundEventEnvelope, InboundEventOutcome } from '@csms/contracts';
+import type { Logger } from '@csms/observability';
 import {
   ConflictingEventError,
   UnknownTransactionError,
@@ -17,7 +18,10 @@ import {
  * - Unknown transaction: UnknownTransactionError (409, retried, then dead-lettered). Nothing is stored.
  */
 export class InboundEventService {
-  constructor(private readonly repo: InboundEventRepository) {}
+  constructor(
+    private readonly repo: InboundEventRepository,
+    private readonly log: Pick<Logger, 'warn' | 'info'> = { warn: () => undefined, info: () => undefined },
+  ) {}
 
   process(e: InboundEventEnvelope): Promise<InboundEventOutcome> {
     const hash = payloadHash({ eventType: e.eventType, stationId: e.stationId, payload: e.payload });
@@ -27,6 +31,10 @@ export class InboundEventService {
         if (claim.payloadHash !== hash) {
           throw new ConflictingEventError('Idempotency key reused with a different payload');
         }
+        this.log.info(
+          { idempotencyKey: e.idempotencyKey, eventType: e.eventType, stationId: e.stationId, storedOutcome: claim.outcome },
+          'Inbound event already processed; skipping',
+        );
         return 'duplicate';
       }
       const outcome = await this.apply(tx, e);
@@ -57,12 +65,22 @@ export class InboundEventService {
         if (p.transactionId === undefined) return 'no_transaction';
         const session = await tx.findSession(e.stationId, p.transactionId);
         if (!session) throw new UnknownTransactionError(p.transactionId);
-        const inserted = await tx.insertMeterSamples(session.id, toMeterSamples(p.meterValue));
+        const samples = toMeterSamples(p.meterValue);
+        const inserted = await tx.insertMeterSamples(session.id, samples);
+        this.warnSkippedSamples(e, samples.length, inserted);
         return inserted > 0 ? 'applied' : 'duplicate';
       }
       case 'StopTransaction':
         return this.stop(tx, e);
     }
+  }
+
+  private warnSkippedSamples(e: InboundEventEnvelope, attempted: number, inserted: number): void {
+    if (inserted >= attempted) return;
+    this.log.warn(
+      { idempotencyKey: e.idempotencyKey, eventType: e.eventType, stationId: e.stationId, attempted, inserted },
+      'Meter samples skipped as duplicates',
+    );
   }
 
   private async stop(
@@ -80,7 +98,10 @@ export class InboundEventService {
         throw new ConflictingEventError(`Transaction ${p.transactionId} already stopped with different values`);
       }
       if (decision === 'apply' && !(await tx.completeSession(session.id, session.rowVersion, stop))) continue;
-      if (p.transactionData) await tx.insertMeterSamples(session.id, toMeterSamples(p.transactionData));
+      if (p.transactionData) {
+        const samples = toMeterSamples(p.transactionData);
+        this.warnSkippedSamples(e, samples.length, await tx.insertMeterSamples(session.id, samples));
+      }
       if (decision === 'duplicate') return 'duplicate';
       await tx.appendOutbox(sessionEndedEvent(session, stop));
       return 'applied';
