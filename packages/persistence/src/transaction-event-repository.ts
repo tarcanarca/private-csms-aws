@@ -11,7 +11,7 @@ import type {
   TransactionEventTx,
 } from '@csms/domain-sessions';
 import { withTransaction, type Pool, type Queryable } from './db.js';
-import { insertMeterSamples } from './inbound-repository.js';
+import { insertMeterSamples } from './meter-samples.js';
 import { appendOutbox } from './session-repository.js';
 
 interface Session201Row {

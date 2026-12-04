@@ -56,8 +56,21 @@ export interface ConnectorStatusUpdate {
   statusAt: string;
 }
 
-/** One transaction for inbox + domain effect + outbox (architecture section 7). */
-export interface InboundTx {
+export interface EvseConnectorStatusUpdate {
+  stationId: string;
+  evseId: number;
+  connectorId: number;
+  status: string;
+  statusAt: string;
+}
+
+/**
+ * One transaction for inbox + domain effect + outbox (architecture section 7). Includes the TransactionEvent
+ * operations so a 2.0.1 Updated/Ended is stored and projected in the same transaction as its inbox row.
+ */
+export interface InboundTx extends TransactionEventTx {
+  /** 2.0.1: creates the EVSE connector if needed; updates status only if strictly newer. Returns whether it applied. */
+  applyEvseConnectorStatus(update: EvseConnectorStatusUpdate): Promise<boolean>;
   /**
    * Insert the inbox row. A concurrent duplicate waits on the primary key until the first commits,
    * then sees `claimed: false` with the stored hash and outcome.
@@ -116,6 +129,8 @@ export interface StoredSession {
   startedAt: string;
   meterStartWh: number | null;
   stop: StoredStop | null;
+  /** 2.0.1 ordering state (ADR 0007 T10); null for 1.6. */
+  stream: Pick<StreamState, 'baseSeqNo' | 'nextSeqNo' | 'endedSeqNo'> | null;
 }
 
 export interface SessionListFilter {
@@ -130,6 +145,8 @@ export interface SessionReadRepository {
   listSessions(filter: SessionListFilter): Promise<StoredSession[]>;
   getSession(id: string): Promise<StoredSession | null>;
   listMeterSamples(sessionId: string): Promise<MeterSample[]>;
+  /** 2.0.1: stored seqNos of a transaction in [fromSeqNo, toSeqNo). */
+  listTransactionSeqNos(stationId: string, transactionId: string, fromSeqNo: number, toSeqNo: number): Promise<number[]>;
   /** null when the station does not exist. */
   listConnectors(stationId: string): Promise<ConnectorView[] | null>;
 }

@@ -3,7 +3,12 @@
  * input is a raw frame, output is the raw reply frame (or null). Business decisions are delegated to ControlPort.
  * Error codes come from @csms/ocpp-2.0.1, never from the 1.6 table (ADR 0001 A4).
  */
-import { TransactionEventStartedRequestSchema, type RegistrationStatus } from '@csms/contracts';
+import {
+  InboundEventEnvelopeSchema,
+  TransactionEventStartedRequestSchema,
+  type InboundEventEnvelope,
+  type RegistrationStatus,
+} from '@csms/contracts';
 import { PublishUnavailableError } from '@csms/messaging';
 import {
   assertSupportedAction,
@@ -19,9 +24,14 @@ import {
   toCanonicalAuthorize,
   toCanonicalBoot,
   toCanonicalTransactionEventStarted,
+  toEvseMeterValuesEnvelope,
+  toEvseStatusNotificationEnvelope,
+  toTransactionEventEnvelope,
   validateRequestPayload,
   type AuthorizeRequest201,
   type BootNotificationRequest201,
+  type MeterValuesRequest201,
+  type StatusNotificationRequest201,
   type TransactionEventRequest201,
   type SupportedAction,
 } from '@csms/ocpp-2.0.1';
@@ -90,13 +100,18 @@ export class Ocpp201Session implements StationSession {
       case 'TransactionEvent': {
         const p = payload as TransactionEventRequest201;
         if (p.eventType === 'Started') return this.started(ctx, p);
-        // Updated/Ended go through the inbound queue (wired in Phase 3 PR 5, ADR 0007 T11).
-        throw new OcppCallError(ErrorCode.NotSupported, `TransactionEvent ${p.eventType} is not supported yet`);
+        // Updated/Ended: async, acknowledged after SQS accepted the event (ADR 0007 T11). The response carries no
+        // idTokenInfo and an idToken in the request is dropped.
+        // FOLLOW-UP(ADR-0007 F1): late authorization (Updated with idToken, sync idTokenInfo) is not implemented.
+        await this.enqueue(toTransactionEventEnvelope({ ...ctx, receivedAt: this.clock() }, p));
+        return {};
       }
       case 'StatusNotification':
+        await this.enqueue(toEvseStatusNotificationEnvelope({ ...ctx, receivedAt: this.clock() }, payload as StatusNotificationRequest201));
+        return {};
       case 'MeterValues':
-        // Wired in later Phase 3 pull requests (ADR 0007 T8, T11).
-        throw new OcppCallError(ErrorCode.NotSupported, `Action ${action} is not supported yet`);
+        await this.enqueue(toEvseMeterValuesEnvelope({ ...ctx, receivedAt: this.clock() }, payload as MeterValuesRequest201));
+        return {};
     }
   }
 
@@ -115,6 +130,21 @@ export class Ocpp201Session implements StationSession {
     }
     const decision = await this.opts.control.transactionEventStarted(checked.data);
     return fromTransactionEventStartedDecision(decision, p.idToken !== undefined);
+  }
+
+  /**
+   * Async contract: the station is acknowledged only after SQS accepted the event.
+   * Events that pass the OCPP schema but exceed platform limits are refused here, not dead-lettered later.
+   */
+  private async enqueue(envelope: InboundEventEnvelope): Promise<void> {
+    const checked = InboundEventEnvelopeSchema.safeParse(envelope);
+    if (!checked.success) {
+      throw new OcppCallError(
+        ErrorCode.PropertyConstraintViolation,
+        checked.error.issues.map((i) => `/${i.path.slice(1).join('/')} ${i.message}`).join('; '),
+      );
+    }
+    await this.opts.publisher.publish(checked.data);
   }
 
   private toCallError(id: string, action: string, err: unknown): string {

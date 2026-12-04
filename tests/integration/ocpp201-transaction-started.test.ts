@@ -169,11 +169,11 @@ describe('OCPP 2.0.1 TransactionEvent Started', () => {
     c.close();
   });
 
-  it('keeps answering NotSupported for Updated/Ended until the async path exists', async () => {
+  it('does not acknowledge Updated when the inbound queue is unavailable (enqueue-before-ack)', async () => {
     const s = await station();
     const c = await connect(gw[0]!.port, s);
     const r = await c.call('TransactionEvent', started({ eventType: 'Updated', seqNo: 1, triggerReason: 'MeterValuePeriodic' }), 'u');
-    expect(r.slice(0, 3)).toEqual([4, 'u', 'NotSupported']);
+    expect(r.slice(0, 3)).toEqual([4, 'u', 'InternalError']);
     c.close();
   });
 });
