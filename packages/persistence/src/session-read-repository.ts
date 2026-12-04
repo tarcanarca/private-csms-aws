@@ -23,12 +23,16 @@ interface Row {
   stopped_at: Date | null;
   meter_stop_wh: string | null;
   stop_reason: string | null;
+  stream: { base_seq_no: number | null; next_seq_no: number | null; ended_seq_no: number | null } | null;
 }
 
 // id_tag_hash is deliberately not selected. One shape for both versions (ADR 0007 R1).
 const COLUMNS = `id, ocpp_version, COALESCE(external_transaction_id, transaction_id::text) AS transaction_id, station_id,
   evse_id, CASE WHEN ocpp_version = '1.6' THEN connector_id ELSE evse_connector_id END AS connector_id,
-  id_tag_hint, authorization_status, state, started_at, meter_start_wh, stopped_at, meter_stop_wh, stop_reason`;
+  id_tag_hint, authorization_status, state, started_at, meter_start_wh, stopped_at, meter_stop_wh, stop_reason,
+  (SELECT json_build_object('base_seq_no', ts.base_seq_no, 'next_seq_no', ts.next_seq_no, 'ended_seq_no', ts.ended_seq_no)
+     FROM session.transaction_stream ts
+    WHERE ts.station_id = charging_session.station_id AND ts.transaction_id = charging_session.external_transaction_id) AS stream`;
 
 const UUID = /^[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$/i;
 
@@ -52,6 +56,10 @@ function toStored(r: Row): StoredSession {
           reason: r.stop_reason,
         }
       : null,
+    stream:
+      r.ocpp_version === '2.0.1' && r.stream
+        ? { baseSeqNo: r.stream.base_seq_no, nextSeqNo: r.stream.next_seq_no, endedSeqNo: r.stream.ended_seq_no }
+        : null,
   };
 }
 
@@ -106,6 +114,15 @@ export class PgSessionReadRepository implements SessionReadRepository {
       valueNumeric: r.value_numeric === null ? null : Number(r.value_numeric),
       fingerprint: r.fingerprint,
     }));
+  }
+
+  async listTransactionSeqNos(stationId: string, transactionId: string, fromSeqNo: number, toSeqNo: number): Promise<number[]> {
+    const { rows } = await this.pool.query<{ seq_no: number }>(
+      `SELECT seq_no FROM session.transaction_event
+        WHERE station_id = $1 AND transaction_id = $2 AND seq_no >= $3 AND seq_no < $4 ORDER BY seq_no`,
+      [stationId, transactionId, fromSeqNo, toSeqNo],
+    );
+    return rows.map((r) => r.seq_no);
   }
 
   async listConnectors(stationId: string): Promise<ConnectorView[] | null> {

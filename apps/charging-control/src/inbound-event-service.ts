@@ -8,7 +8,9 @@ import {
   toMeterSamples,
   type InboundEventRepository,
   type InboundTx,
+  type TransactionEventData,
 } from '@csms/domain-sessions';
+import { ingestTransactionEvent, transactionEventHash, type AnomalyLog } from './transaction-event-service.js';
 
 /**
  * Applies async inbound events. Inbox row, domain effect and outbox row commit in one transaction.
@@ -17,7 +19,10 @@ import {
  * - Unknown transaction: UnknownTransactionError (409, retried, then dead-lettered). Nothing is stored.
  */
 export class InboundEventService {
-  constructor(private readonly repo: InboundEventRepository) {}
+  constructor(
+    private readonly repo: InboundEventRepository,
+    private readonly log?: AnomalyLog,
+  ) {}
 
   process(e: InboundEventEnvelope): Promise<InboundEventOutcome> {
     const hash = payloadHash({ eventType: e.eventType, stationId: e.stationId, payload: e.payload });
@@ -62,6 +67,29 @@ export class InboundEventService {
       }
       case 'StopTransaction':
         return this.stop(tx, e);
+      case 'TransactionEvent': {
+        // OCPP 2.0.1 Updated/Ended (ADR 0007 R2, T11): stored, then applied along the contiguous seqNo prefix.
+        // An event ahead of a gap or before Started is `buffered`, not retried; the projection catches up later.
+        const { transactionId, ...rest } = e.payload;
+        // Drop absent optional fields so the hash matches across resends (ADR 0007 T9).
+        const data = Object.fromEntries(Object.entries(rest).filter(([, v]) => v !== undefined)) as unknown as TransactionEventData;
+        const r = await ingestTransactionEvent(
+          tx,
+          { stationId: e.stationId, transactionId, data, payloadHash: transactionEventHash(data), receivedAt: e.receivedAt },
+          this.log,
+        );
+        return r.outcome;
+      }
+      case 'EvseStatusNotification': {
+        const p = e.payload;
+        const applied = await tx.applyEvseConnectorStatus({
+          stationId: e.stationId, evseId: p.evseId, connectorId: p.connectorId, status: p.connectorStatus, statusAt: p.timestamp,
+        });
+        return applied ? 'applied' : 'stale';
+      }
+      case 'EvseMeterValues':
+        // Standalone 2.0.1 MeterValues carry no transaction id; not stored, as for 1.6 (ADR 0007 T11).
+        return 'no_transaction';
     }
   }
 
