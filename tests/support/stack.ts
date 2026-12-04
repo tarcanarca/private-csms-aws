@@ -20,6 +20,7 @@ export function gatewayConfig(over: Partial<GatewayConfig> & { controlBaseUrl: s
     bootTimeoutMs: 2_000,
     authorizeTimeoutMs: 2_000,
     startTransactionTimeoutMs: 2_000,
+    transactionEventTimeoutMs: 2_000,
     connectivityTimeoutMs: 2_000,
     inboundQueueUrl: 'http://unused.invalid/queue',
     awsRegion: 'elasticmq',
@@ -65,6 +66,7 @@ export async function startGateway(
     bootMs: config.bootTimeoutMs,
     authorizeMs: config.authorizeTimeoutMs,
     startTransactionMs: config.startTransactionTimeoutMs,
+    transactionEventMs: config.transactionEventTimeoutMs,
   });
   const server = new GatewayServer(
     config,

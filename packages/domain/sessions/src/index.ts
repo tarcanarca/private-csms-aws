@@ -10,6 +10,7 @@ import type {
 } from '@csms/contracts';
 
 export * from './ports.js';
+export * from './transaction-events.js';
 import type { StoredStop } from './ports.js';
 
 export type SessionState = 'Active' | 'Completed';
