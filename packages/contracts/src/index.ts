@@ -187,6 +187,46 @@ export const StopTransactionEventSchema = z.object({
 });
 export type StopTransactionEvent = z.infer<typeof StopTransactionEventSchema>;
 
+// ---------- OCPP 2.0.1 TransactionEvent (ADR 0007 T6 to T11) ----------
+
+export const TransactionEventTypeSchema = z.enum(['Started', 'Updated', 'Ended']);
+export type TransactionEventType = z.infer<typeof TransactionEventTypeSchema>;
+
+/** Canonical TransactionEvent fields shared by the sync Started call and the async Updated/Ended envelope. */
+export const transactionEventFields = {
+  /** Station-generated transaction id. */
+  transactionId: z.string().min(1).max(36),
+  seqNo: z.number().int(),
+  /** Station clock. */
+  timestamp: z.string().datetime({ offset: true }),
+  triggerReason: z.string().min(1).max(50),
+  evseId: z.number().int().min(0).optional(),
+  connectorId: z.number().int().min(0).optional(),
+  chargingState: z.string().min(1).max(20).optional(),
+  stoppedReason: z.string().min(1).max(30).optional(),
+  reservationId: z.number().int().optional(),
+  /** Canonical meter values: string `value`, unit multiplier already applied by the gateway. */
+  meterValue: z.array(MeterValueSchema).min(1).max(100).optional(),
+};
+
+/** Gateway -> Control: POST /internal/ocpp/transaction-event (sync, Started only; ADR 0007 T8, T12). */
+export const TransactionEventStartedRequestSchema = z.object({
+  stationId: StationIdSchema,
+  ocppVersion: z.literal('2.0.1'),
+  connectionId: z.string().uuid(),
+  ocppMessageId: z.string().min(1).max(36),
+  receivedAt: z.string().datetime(),
+  eventType: z.literal('Started'),
+  ...transactionEventFields,
+  /** Raw token. Control hashes it immediately; it is never stored, logged, queued or returned. */
+  idToken: z.object({ idToken: IdTagSchema, type: IdTokenTypeSchema }).optional(),
+});
+export type TransactionEventStartedRequest = z.infer<typeof TransactionEventStartedRequestSchema>;
+
+/** Null when the Started carried no idToken. A resend after a lost reply returns the status stored first. */
+export const TransactionEventStartedDecisionSchema = z.object({ authorizationStatus: AuthorizationStatusSchema.nullable() });
+export type TransactionEventStartedDecision = z.infer<typeof TransactionEventStartedDecisionSchema>;
+
 const envelopeBase = {
   schemaVersion: z.literal(1),
   /** `<ocppVersion>:<stationId>:<connectionId>:<ocppMessageId>:<eventType>`; unique per inbound message. */

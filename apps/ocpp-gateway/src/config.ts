@@ -6,6 +6,8 @@ export interface GatewayConfig {
   bootTimeoutMs: number;
   authorizeTimeoutMs: number;
   startTransactionTimeoutMs: number;
+  /** OCPP 2.0.1 TransactionEvent Started, sync (ADR 0007 T12). */
+  transactionEventTimeoutMs: number;
   connectivityTimeoutMs: number;
   /** SQS queue for async inbound events (csms-<env>-inbound). */
   inboundQueueUrl: string;
@@ -48,6 +50,7 @@ export function loadConfig(env: NodeJS.ProcessEnv = process.env): GatewayConfig 
     bootTimeoutMs: int(env, 'BOOT_TIMEOUT_MS', 5_000),
     authorizeTimeoutMs: int(env, 'AUTHORIZE_TIMEOUT_MS', 5_000),
     startTransactionTimeoutMs: int(env, 'START_TRANSACTION_TIMEOUT_MS', 5_000),
+    transactionEventTimeoutMs: int(env, 'TRANSACTION_EVENT_TIMEOUT_MS', 5_000),
     connectivityTimeoutMs: int(env, 'CONNECTIVITY_TIMEOUT_MS', 2_000),
     inboundQueueUrl,
     awsRegion,

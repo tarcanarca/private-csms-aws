@@ -12,6 +12,7 @@ const control = new HttpControlClient(config.controlBaseUrl, config.internalApiT
   bootMs: config.bootTimeoutMs,
   authorizeMs: config.authorizeTimeoutMs,
   startTransactionMs: config.startTransactionTimeoutMs,
+  transactionEventMs: config.transactionEventTimeoutMs,
   connectivityMs: config.connectivityTimeoutMs,
 });
 const publisher = new SqsInboundPublisher(

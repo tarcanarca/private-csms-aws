@@ -10,6 +10,9 @@ import {
   type BootDecision,
   type BootRequest,
   type ConnectivityEvent,
+  TransactionEventStartedDecisionSchema,
+  type TransactionEventStartedDecision,
+  type TransactionEventStartedRequest,
 } from '@csms/contracts';
 
 /** The only way the gateway talks to the domain. Everything else is protocol work. */
@@ -19,6 +22,8 @@ export interface ControlPort {
   boot(req: BootRequest): Promise<BootDecision>;
   authorize(req: AuthorizeRequest): Promise<AuthorizeDecision>;
   startTransaction(req: StartTransactionRequest): Promise<StartTransactionDecision>;
+  /** OCPP 2.0.1 TransactionEvent Started (ADR 0007 T8). */
+  transactionEventStarted(req: TransactionEventStartedRequest): Promise<TransactionEventStartedDecision>;
 }
 
 /** Best-effort reporting of station connectivity. Never part of an OCPP reply. */
@@ -37,7 +42,14 @@ export class HttpControlClient implements ControlPort, ConnectivityPort {
   constructor(
     private readonly baseUrl: string,
     private readonly token: string,
-    private readonly timeouts: { authMs: number; bootMs: number; authorizeMs?: number; startTransactionMs?: number; connectivityMs?: number },
+    private readonly timeouts: {
+      authMs: number;
+      bootMs: number;
+      authorizeMs?: number;
+      startTransactionMs?: number;
+      transactionEventMs?: number;
+      connectivityMs?: number;
+    },
   ) {}
 
   async authenticate(stationId: string, password: string): Promise<boolean> {
@@ -58,6 +70,11 @@ export class HttpControlClient implements ControlPort, ConnectivityPort {
   async startTransaction(req: StartTransactionRequest): Promise<StartTransactionDecision> {
     const body = await this.post('/internal/ocpp/start-transaction', req, this.timeouts.startTransactionMs ?? 5_000);
     return StartTransactionDecisionSchema.parse(body);
+  }
+
+  async transactionEventStarted(req: TransactionEventStartedRequest): Promise<TransactionEventStartedDecision> {
+    const body = await this.post('/internal/ocpp/transaction-event', req, this.timeouts.transactionEventMs ?? 5_000);
+    return TransactionEventStartedDecisionSchema.parse(body);
   }
 
   async reportConnectivity(stationId: string, event: ConnectivityEvent): Promise<void> {

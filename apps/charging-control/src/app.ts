@@ -10,6 +10,7 @@ import {
   InboundEventEnvelopeSchema,
   StartTransactionRequestSchema,
   StationIdSchema,
+  TransactionEventStartedRequestSchema,
   VersionedRequestSchema,
 } from '@csms/contracts';
 import {
@@ -27,6 +28,7 @@ import {
   PgSessionReadRepository,
   PgSessionRepository,
   PgStationRepository,
+  PgTransactionEventRepository,
   type Pool,
 } from '@csms/persistence';
 import Fastify, { LogController, type FastifyBaseLogger, type FastifyInstance } from 'fastify';
@@ -36,6 +38,7 @@ import { AccessService } from './access-service.js';
 import { InboundEventService } from './inbound-event-service.js';
 import { SessionQueryService } from './session-query-service.js';
 import { SessionService } from './session-service.js';
+import { TransactionEventService } from './transaction-event-service.js';
 import { StationService } from './station-service.js';
 
 function tokenMatches(header: string | undefined, expected: string): boolean {
@@ -66,6 +69,7 @@ export function buildApp(deps: {
   const service = new StationService(new PgStationRepository(pool), config.policy, deps.clock);
   const access = new AccessService(new PgAccessRepository(pool), new IdTagHasher(config.idTagPepper));
   const sessions = new SessionService(new PgSessionRepository(pool), access, logger);
+  const transactionEvents = new TransactionEventService(new PgTransactionEventRepository(pool), access, logger);
   const inbound = new InboundEventService(new PgInboundEventRepository(pool), logger);
   const sessionQueries = new SessionQueryService(new PgSessionReadRepository(pool));
   const app = Fastify({
@@ -159,6 +163,12 @@ export function buildApp(deps: {
   app.post('/internal/ocpp/start-transaction', async (req) => {
     const body = StartTransactionRequestSchema.parse(req.body);
     return sessions.startTransaction(body);
+  });
+
+  // OCPP 2.0.1 TransactionEvent Started (sync, ADR 0007 T8). Updated/Ended arrive through /internal/ocpp/events.
+  app.post('/internal/ocpp/transaction-event', async (req) => {
+    const body = TransactionEventStartedRequestSchema.parse(req.body);
+    return transactionEvents.started(body);
   });
 
   // Called by the Event Processor. 200: done (incl. duplicate/stale), 409: retry later, 400/422: dead-letter.

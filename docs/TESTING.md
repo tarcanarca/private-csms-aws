@@ -90,7 +90,7 @@ Guidelines:
 - Write generators that produce valid inputs for the domain, not arbitrary strings.
 - Keep a failing counterexample as a fixed example test.
 
-**Assumption:** no property-based testing library is a dependency today (none is listed in the root `package.json`). Adding one, such as `fast-check`, needs a dependency decision.
+`fast-check` is a root devDependency, approved in [ADR 0007](adr/0007-phase-3-ocpp-201.md) (R7). The first property test is the TransactionEvent ordering property in `packages/domain/sessions/src/transaction-events.test.ts`: every delivery order of a complete event set, with duplicates, reaches the same projection as in-order delivery.
 
 ## Linking tests to RELIABILITY.md
 

@@ -1,4 +1,4 @@
-import type { AuthorizeRequest, BootDecision, BootRequest, StartTransactionRequest } from '@csms/contracts';
+import type { AuthorizeRequest, BootDecision, BootRequest, StartTransactionRequest, TransactionEventStartedRequest } from '@csms/contracts';
 import { createLogger } from '@csms/observability';
 import { describe, expect, it, vi } from 'vitest';
 import { ControlUnavailableError, type ControlPort } from './control-client.js';
@@ -16,8 +16,9 @@ function make(overrides: Partial<ControlPort> = {}) {
     boot: vi.fn(async (_r: BootRequest) => accepted),
     authorize: vi.fn(async (_r: AuthorizeRequest) => ({ status: 'Accepted' as const })),
     startTransaction: vi.fn(async (_r: StartTransactionRequest) => ({ transactionId: 1, authorizationStatus: 'Accepted' as const })),
+    transactionEventStarted: vi.fn(async (_r: TransactionEventStartedRequest) => ({ authorizationStatus: 'Accepted' as const })),
     ...overrides,
-  } as ControlPort & { boot: ReturnType<typeof vi.fn>; authorize: ReturnType<typeof vi.fn> };
+  } as ControlPort & { boot: ReturnType<typeof vi.fn>; authorize: ReturnType<typeof vi.fn>; transactionEventStarted: ReturnType<typeof vi.fn> };
   const session = new Ocpp201Session({
     stationId: 'CP1',
     connectionId: '11111111-1111-4111-8111-111111111111',
@@ -93,5 +94,40 @@ describe('Ocpp201Session', () => {
     const { session } = make();
     const status = { timestamp: '2026-12-04T10:00:00Z', connectorStatus: 'Occupied', evseId: 1, connectorId: 1 };
     expect(parse(await session.handleMessage(call('s', 'StatusNotification', status)))[2]).toBe('NotSupported');
+  });
+
+  const STARTED = {
+    eventType: 'Started', timestamp: '2026-12-04T10:00:00Z', triggerReason: 'Authorized', seqNo: 0,
+    transactionInfo: { transactionId: 'tx-1' }, evse: { id: 1, connectorId: 1 }, idToken: { idToken: 'rawtag', type: 'ISO14443' },
+    meterValue: [{ timestamp: '2026-12-04T10:00:00Z', sampledValue: [{ value: 1.2, unitOfMeasure: { unit: 'kWh' } }] }],
+  };
+
+  it('sends TransactionEvent Started synchronously and answers idTokenInfo (ADR 0007 T8)', async () => {
+    const { control, session, publisher } = make();
+    expect(parse(await session.handleMessage(call('t', 'TransactionEvent', STARTED)))).toEqual([3, 't', { idTokenInfo: { status: 'Accepted' } }]);
+    expect(control.transactionEventStarted.mock.calls[0]![0]).toMatchObject({
+      ocppVersion: '2.0.1', transactionId: 'tx-1', seqNo: 0, evseId: 1, connectorId: 1, idToken: { idToken: 'rawtag', type: 'ISO14443' },
+      meterValue: [{ sampledValue: [{ value: '1.2', unit: 'kWh' }] }],
+    });
+    expect(publisher.publish).not.toHaveBeenCalled();
+  });
+
+  it('answers {} for a Started without idToken', async () => {
+    const { session } = make({ transactionEventStarted: vi.fn(async () => ({ authorizationStatus: null })) });
+    const noToken: Record<string, unknown> = { ...STARTED };
+    delete noToken['idToken'];
+    expect(parse(await session.handleMessage(call('t', 'TransactionEvent', noToken)))).toEqual([3, 't', {}]);
+  });
+
+  it('returns InternalError when Control cannot confirm the Started', async () => {
+    const { session } = make({ transactionEventStarted: vi.fn(async () => { throw new ControlUnavailableError('timeout'); }) });
+    expect(parse(await session.handleMessage(call('t', 'TransactionEvent', STARTED))).slice(0, 3)).toEqual([4, 't', 'InternalError']);
+  });
+
+  it('refuses a Started that exceeds platform limits without calling Control', async () => {
+    const { session, control } = make();
+    const many = { ...STARTED, meterValue: Array.from({ length: 101 }, () => STARTED.meterValue[0]) };
+    expect(parse(await session.handleMessage(call('t', 'TransactionEvent', many)))[2]).toBe('PropertyConstraintViolation');
+    expect(control.transactionEventStarted).not.toHaveBeenCalled();
   });
 });

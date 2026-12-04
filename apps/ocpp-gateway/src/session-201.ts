@@ -3,7 +3,7 @@
  * input is a raw frame, output is the raw reply frame (or null). Business decisions are delegated to ControlPort.
  * Error codes come from @csms/ocpp-2.0.1, never from the 1.6 table (ADR 0001 A4).
  */
-import type { RegistrationStatus } from '@csms/contracts';
+import { TransactionEventStartedRequestSchema, type RegistrationStatus } from '@csms/contracts';
 import { PublishUnavailableError } from '@csms/messaging';
 import {
   assertSupportedAction,
@@ -11,15 +11,18 @@ import {
   ErrorCode,
   fromAuthorizeDecision,
   fromBootDecision,
+  fromTransactionEventStartedDecision,
   OcppCallError,
   parseFrame,
   serializeCallError,
   serializeCallResult,
   toCanonicalAuthorize,
   toCanonicalBoot,
+  toCanonicalTransactionEventStarted,
   validateRequestPayload,
   type AuthorizeRequest201,
   type BootNotificationRequest201,
+  type TransactionEventRequest201,
   type SupportedAction,
 } from '@csms/ocpp-2.0.1';
 import { ControlUnavailableError } from './control-client.js';
@@ -84,12 +87,34 @@ export class Ocpp201Session implements StationSession {
       case 'Heartbeat':
         // Gateway-local: no domain round trip.
         return { currentTime: this.clock().toISOString() };
-      case 'TransactionEvent':
+      case 'TransactionEvent': {
+        const p = payload as TransactionEventRequest201;
+        if (p.eventType === 'Started') return this.started(ctx, p);
+        // Updated/Ended go through the inbound queue (wired in Phase 3 PR 5, ADR 0007 T11).
+        throw new OcppCallError(ErrorCode.NotSupported, `TransactionEvent ${p.eventType} is not supported yet`);
+      }
       case 'StatusNotification':
       case 'MeterValues':
         // Wired in later Phase 3 pull requests (ADR 0007 T8, T11).
         throw new OcppCallError(ErrorCode.NotSupported, `Action ${action} is not supported yet`);
     }
+  }
+
+  /**
+   * Sync contract (ADR 0007 T8): the reply exists only after Control committed the session. A resend after a lost
+   * reply is a duplicate in Control and returns the status stored first.
+   */
+  private async started(ctx: { stationId: string; connectionId: string; ocppMessageId: string }, p: TransactionEventRequest201): Promise<unknown> {
+    // Refuse payloads that pass the OCPP schema but exceed platform limits here, as enqueue does for async events.
+    const checked = TransactionEventStartedRequestSchema.safeParse(toCanonicalTransactionEventStarted({ ...ctx, receivedAt: this.clock() }, p));
+    if (!checked.success) {
+      throw new OcppCallError(
+        ErrorCode.PropertyConstraintViolation,
+        checked.error.issues.map((i) => `/${i.path.join('/')} ${i.message}`).join('; '),
+      );
+    }
+    const decision = await this.opts.control.transactionEventStarted(checked.data);
+    return fromTransactionEventStartedDecision(decision, p.idToken !== undefined);
   }
 
   private toCallError(id: string, action: string, err: unknown): string {
