@@ -134,6 +134,14 @@ export const ConnectorStatusSchema = z.enum([
 ]);
 export type ConnectorStatus = z.infer<typeof ConnectorStatusSchema>;
 
+/** OCPP 2.0.1 ConnectorStatusEnumType. */
+export const EvseConnectorStatusSchema = z.enum(['Available', 'Occupied', 'Reserved', 'Unavailable', 'Faulted']);
+export type EvseConnectorStatus = z.infer<typeof EvseConnectorStatusSchema>;
+
+/** Operator view: the union of the 1.6 and 2.0.1 connector status enums (ADR 0007 T5b). */
+export const AnyConnectorStatusSchema = z.enum([...ConnectorStatusSchema.options, 'Occupied']);
+export type AnyConnectorStatus = z.infer<typeof AnyConnectorStatusSchema>;
+
 export const StatusNotificationEventSchema = z.object({
   connectorId: z.number().int().min(0),
   status: ConnectorStatusSchema,
@@ -272,20 +280,34 @@ export const DriverViewSchema = z.object({
 });
 export type DriverView = z.infer<typeof DriverViewSchema>;
 
+/**
+ * One shape for OCPP 1.6 and 2.0.1 sessions (ADR 0007 R1, T10).
+ * - `Active`: no end seen yet.
+ * - `Incomplete` (2.0.1 only): an `Ended` event is stored but an earlier seqNo is missing; see `missingSeqNos`.
+ * - `Complete`: the end is applied. Late meter values may still be added.
+ */
+export const CompletenessSchema = z.enum(['Active', 'Incomplete', 'Complete']);
+export type Completeness = z.infer<typeof CompletenessSchema>;
+
 export const SessionViewSchema = z.object({
   id: z.string().uuid(),
-  transactionId: z.number().int(),
+  ocppVersion: OcppVersionSchema,
+  /** 1.6: the CSMS-generated integer as a string. 2.0.1: the station-generated id. */
+  transactionId: z.string(),
   stationId: StationIdSchema,
-  connectorId: z.number().int(),
-  /** Masked tag; the raw tag is never returned. */
-  idTagHint: z.string(),
-  authorizationStatus: AuthorizationStatusSchema,
+  /** 2.0.1 EVSE id; null for 1.6. */
+  evseId: z.number().int().nullable(),
+  /** 1.6 connector id, or the 2.0.1 connector on the EVSE (null when the station did not send one). */
+  connectorId: z.number().int().nullable(),
+  /** Masked tag; the raw tag is never returned. Null for a 2.0.1 transaction started without an idToken. */
+  idTagHint: z.string().nullable(),
+  authorizationStatus: AuthorizationStatusSchema.nullable(),
   state: z.enum(['Active', 'Completed']),
-  /** `Complete` once the stop is recorded; late meter values may still be added. */
-  completeness: z.enum(['Active', 'Complete']),
+  completeness: CompletenessSchema,
   startedAt: z.string(),
   stoppedAt: z.string().nullable(),
-  meterStartWh: z.number().int(),
+  /** Null when a 2.0.1 Started carried no energy register reading. */
+  meterStartWh: z.number().int().nullable(),
   meterStopWh: z.number().int().nullable(),
   /** Completed: meterStop - meterStart. Active: latest energy register reading - meterStart, or null. */
   energyWh: z.number().int().nullable(),
@@ -304,12 +326,26 @@ export const MeterReadingViewSchema = z.object({
 });
 export type MeterReadingView = z.infer<typeof MeterReadingViewSchema>;
 
-export const SessionDetailViewSchema = SessionViewSchema.extend({ meterReadings: z.array(MeterReadingViewSchema) });
+export const SessionDetailViewSchema = SessionViewSchema.extend({
+  meterReadings: z.array(MeterReadingViewSchema),
+  /** 2.0.1: seqNos missing before the stored `Ended` (first 100). Always empty for 1.6. */
+  missingSeqNos: z.array(z.number().int()),
+});
 export type SessionDetailView = z.infer<typeof SessionDetailViewSchema>;
 
+export const SessionListViewSchema = z.object({
+  items: z.array(SessionViewSchema),
+  /** Opaque cursor for the next page (`before=`), or null on the last page. */
+  nextBefore: z.string().nullable(),
+});
+export type SessionListView = z.infer<typeof SessionListViewSchema>;
+
 export const ConnectorViewSchema = z.object({
+  ocppVersion: OcppVersionSchema,
+  /** 2.0.1 EVSE id; null for 1.6. */
+  evseId: z.number().int().nullable(),
   connectorId: z.number().int(),
-  status: ConnectorStatusSchema.nullable(),
+  status: AnyConnectorStatusSchema.nullable(),
   errorCode: z.string().nullable(),
   info: z.string().nullable(),
   vendorErrorCode: z.string().nullable(),

@@ -88,7 +88,8 @@ if (operatorUrl && operatorToken) {
     });
     if (!res.ok) throw new Error(`operator API: HTTP ${res.status}`);
     const { items } = (await res.json()) as { items: Array<Record<string, unknown>> };
-    const s = items.find((x) => x['transactionId'] === transactionId);
+    // The read API returns transactionId as a string for both protocol versions (ADR 0007 R1).
+    const s = items.find((x) => x['transactionId'] === String(transactionId));
     if (s?.['state'] === 'Completed') {
       expectEq('energyWh', s['energyWh'], 1_000);
       console.log(`ok  session ${String(s['id'])} Completed, energyWh 1000`);

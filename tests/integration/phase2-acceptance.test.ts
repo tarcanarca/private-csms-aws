@@ -95,7 +95,7 @@ describe('Phase 2 acceptance: authorized session', () => {
     expect(list.items).toHaveLength(1);
     const session = (await (await op.call('GET', `/api/v1/sessions/${list.items[0]!.id}`)).json()) as Record<string, unknown>;
     expect(session).toMatchObject({
-      transactionId, stationId: 'ACC-1', connectorId: 1, idTagHint: '****TAG1', authorizationStatus: 'Accepted',
+      ocppVersion: '1.6', transactionId: String(transactionId), stationId: 'ACC-1', evseId: null, connectorId: 1, idTagHint: '****TAG1', authorizationStatus: 'Accepted',
       state: 'Completed', completeness: 'Complete', meterStartWh: 10_000, meterStopWh: 16_500, energyWh: 6_500,
       stoppedAt: '2026-12-02T10:30:00.000Z', stopReason: 'EVDisconnected',
     });
@@ -106,7 +106,7 @@ describe('Phase 2 acceptance: authorized session', () => {
     const sessions = await db.pool.query("SELECT count(*)::int AS n FROM session.charging_session WHERE station_id = 'ACC-1'");
     expect(sessions.rows[0].n).toBe(1);
     const connectors = (await (await op.call('GET', '/api/v1/stations/ACC-1/connectors')).json()) as { items: unknown[] };
-    expect(connectors.items).toEqual([expect.objectContaining({ connectorId: 1, status: 'Available', statusAt: '2026-12-02T10:30:01.000Z' })]);
+    expect(connectors.items).toEqual([expect.objectContaining({ ocppVersion: '1.6', evseId: null, connectorId: 1, status: 'Available', statusAt: '2026-12-02T10:30:01.000Z' })]);
     // Nothing was dead-lettered.
     expect(await queue.depth(queue.dlqUrl)).toEqual({ visible: 0, inFlight: 0 });
     expect(JSON.stringify(session)).not.toContain('ACCEPTTAG1');
