@@ -1,6 +1,6 @@
 # AGENTS.md
 
-Private-network CPO charging station management system (OCPP 1.6J / 2.0.1) on AWS. Phase 0, the Phase 1 slice (BootNotification, Heartbeat) and Phase 2 (authorized session over OCPP 1.6J: Authorize, StartTransaction, and StatusNotification, MeterValues and StopTransaction through SQS and the Event Processor) are built; Phase 2 is not yet deployed to dev. Phases 3 and later are not built yet.
+Private-network CPO charging station management system (OCPP 1.6J / 2.0.1) on AWS. Phase 0, the Phase 1 slice (BootNotification, Heartbeat) and Phase 2 (authorized session over OCPP 1.6J: Authorize, StartTransaction, and StatusNotification, MeterValues and StopTransaction through SQS and the Event Processor) and Phase 3 (OCPP 2.0.1 next to 1.6J: BootNotification, Heartbeat, Authorize, TransactionEvent Started synchronous, Updated/Ended, StatusNotification and MeterValues through SQS, with seqNo-ordered projection and incomplete-session detection; see ADR 0007) are built. Phases 2 and 3 are not yet deployed to dev. Late authorization in TransactionEvent is deliberately not built (ADR 0007 F1). Phases 4 and later are not built yet.
 
 ## Layout
 
@@ -12,10 +12,10 @@ apps/charging-control    Fastify HTTP API; domain modules; owns all DB writes
 apps/charging-event-processor  SQS consumer: inbound queue -> Control /internal/ocpp/events
 packages/contracts       Version-independent DTOs and event envelopes (zod)
 packages/ocpp-1.6        Frames, error codes, schemas, 1.6 <-> canonical adapters
-packages/ocpp-2.0.1      2.0.1 frames, error codes, OCA schemas (Phase 3; adapters follow)
+packages/ocpp-2.0.1      2.0.1 frames, error codes, OCA schemas, 2.0.1 <-> canonical adapters
 packages/domain/stations Pure station rules and repository port (no I/O)
 packages/domain/access   Drivers, RFID tags, authorization decision, repository port
-packages/domain/sessions Charging sessions, stop/meter/status rules, repository ports
+packages/domain/sessions Charging sessions, stop/meter/status rules, 2.0.1 seqNo projection, repository ports
 packages/messaging       SQS publisher port and long-polling consumer (AWS SDK v3)
 packages/persistence     pg pool, transactions, migrator, SQL migrations, repositories
 packages/observability   Structured logger with redaction

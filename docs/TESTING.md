@@ -12,10 +12,10 @@ Related: [DELIVERY](DELIVERY.md) (CI gates and the change workflow), [ENVIRONMEN
 |---|---|---|---|---|
 | `*.test.ts` next to source (`packages/**/src`, `apps/**/src`) | Pure logic and unit behavior, including services against in-memory repository fakes (rule P1) | `unit` | local, CI job `node` | Exists (for example `session.test.ts`, `station-service.test.ts`, `consumer.test.ts`) |
 | `tests/parity` | Environment parity (rule E1): the local ElasticMQ queue, Terraform and the test queues use the shared production queue definition in `infrastructure/config/` | `unit` | local, CI | Exists |
-| `tests/protocol` | OCPP 1.6 schema and contract tests (BootNotification, Heartbeat, Authorize, StartTransaction) and vendored schema provenance | `unit` | local, CI | Exists. OCPP 2.0.1 is not covered. |
-| `tests/integration` | Gateway, Control and Event Processor with a real PostgreSQL and ElasticMQ: boot flow across two gateway replicas, connectivity, access and Authorize, StartTransaction recovery, async pipeline (duplicates, ordering, DLQ), read API, and the Phase 2 acceptance test (`phase2-acceptance.test.ts`) | `integration` | local (Compose), CI (service containers) | Exists |
+| `tests/protocol` | OCPP 1.6 schema and contract tests (BootNotification, Heartbeat, Authorize, StartTransaction), OCPP 2.0.1 contract tests (`ocpp201-contract.test.ts`: BootNotification, Heartbeat, Authorize, TransactionEvent, StatusNotification, MeterValues) and vendored schema provenance for both versions | `unit` | local, CI | Exists |
+| `tests/integration` | Gateway, Control and Event Processor with a real PostgreSQL and ElasticMQ: boot flow across two gateway replicas, connectivity, access and Authorize, StartTransaction recovery, async pipeline (duplicates, ordering, DLQ), read API, OCPP 2.0.1 boot and authorize (`ocpp201-boot-authorize.test.ts`), TransactionEvent Started recovery (`ocpp201-transaction-started.test.ts`), the 2.0.1 async pipeline with seqNo buffering and incomplete detection (`ocpp201-async-pipeline.test.ts`), and the Phase 2 and Phase 3 acceptance tests (`phase2-acceptance.test.ts`, `phase3-acceptance.test.ts`) | `integration` | local (Compose), CI (service containers) | Exists |
 | `tests/reliability` | Failure paths: commit failure, database down, control service unreachable, response loss after commit, protocol abuse, connection lifecycle and drain | `integration` | local today | Exists (1 file, `failures.test.ts`). Runs against local fakes and fault injection, not against AWS. |
-| `tests/smoke` | Post-deploy smoke test against `dev`: `phase2-dev.ts` runs Boot, Authorize, StatusNotification, StartTransaction, MeterValues, StopTransaction through the public ALB and, when the operator API is reachable, checks the session | none (`npm run smoke:dev`) | `dev` only, by hand | Exists. Verified against a local stack; not yet run against `dev`. |
+| `tests/smoke` | Post-deploy smoke tests against `dev`: `phase2-dev.ts` (OCPP 1.6: Boot, Authorize, StatusNotification, StartTransaction, MeterValues, StopTransaction) and `phase3-dev.ts` (OCPP 2.0.1: Boot, Authorize, StatusNotification, TransactionEvent Started/Updated/Ended) through the public ALB; when the operator API is reachable, each checks the session | none (`npm run smoke:dev`, `npm run smoke:dev:201`) | `dev` only, by hand | Exist. Verified against a local stack; not yet run against `dev`. |
 | `tests/load` | Connection and session load profiles toward the targets in [RELIABILITY](RELIABILITY.md) | none | `dev` only | Planned. The directory does not exist. |
 | `tests/support` | Shared helpers: `charger.ts` (charger harness), `db.ts` (isolated database per test), `sqs.ts` (queue + DLQ per test file), `faults.ts` (fault-injecting pool and proxies), `stack.ts` | not a test project | used by the layers above | Exists |
 
@@ -71,7 +71,7 @@ npm run db:down
 
 CI runs `typecheck`, `lint`, `test:unit` and `test:integration` in job `node`. The gates and merge rules are in [DELIVERY](DELIVERY.md) and are not repeated here.
 
-`npm run smoke:dev` runs `tests/smoke/phase2-dev.ts` (needs `SMOKE_WS_URL`; Node with `--experimental-strip-types`). There are no scripts for load tests yet.
+`npm run smoke:dev` runs `tests/smoke/phase2-dev.ts` (OCPP 1.6, station `DEMO-001`) and `npm run smoke:dev:201` runs `tests/smoke/phase3-dev.ts` (OCPP 2.0.1, station `DEMO-002`). Both need `SMOKE_WS_URL` and Node with `--experimental-strip-types`. There are no scripts for load tests yet.
 
 ## Property-based testing
 
