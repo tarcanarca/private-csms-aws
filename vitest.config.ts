@@ -11,6 +11,7 @@ const alias = {
   '@csms/messaging': src('./packages/messaging/src/index.ts'),
   '@csms/observability': src('./packages/observability/src/index.ts'),
   '@csms/ocpp-1.6': src('./packages/ocpp-1.6/src/index.ts'),
+  '@csms/ocpp-2.0.1': src('./packages/ocpp-2.0.1/src/index.ts'),
   '@csms/persistence': src('./packages/persistence/src/index.ts'),
   '@csms/charging-control': src('./apps/charging-control/src/index.ts'),
   '@csms/charging-event-processor': src('./apps/charging-event-processor/src/index.ts'),
