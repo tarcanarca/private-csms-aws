@@ -25,6 +25,7 @@ export interface MessageContext {
 export function toCanonicalAuthorize(ctx: MessageContext, p: AuthorizeRequest16): AuthorizeRequest {
   return {
     stationId: ctx.stationId,
+    ocppVersion: '1.6',
     connectionId: ctx.connectionId,
     ocppMessageId: ctx.ocppMessageId,
     idTag: p.idTag,

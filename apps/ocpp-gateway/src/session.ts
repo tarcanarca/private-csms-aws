@@ -4,8 +4,7 @@
  * decisions are delegated to ControlPort.
  */
 import { InboundEventEnvelopeSchema, type InboundEventEnvelope, type RegistrationStatus } from '@csms/contracts';
-import { PublishUnavailableError, type InboundPublisher } from '@csms/messaging';
-import type { Logger } from '@csms/observability';
+import { PublishUnavailableError } from '@csms/messaging';
 import {
   assertSupportedAction,
   assertValidResponsePayload,
@@ -32,19 +31,11 @@ import {
   type StopTransactionRequest16,
   type SupportedAction,
 } from '@csms/ocpp-1.6';
-import { ControlUnavailableError, type ControlPort } from './control-client.js';
+import { ControlUnavailableError } from './control-client.js';
+import type { SessionOptions, StationSession } from './station-session.js';
 
-export interface SessionOptions {
-  stationId: string;
-  connectionId: string;
-  control: ControlPort;
-  /** Durable queue for async messages (enqueue-before-ack). */
-  publisher: InboundPublisher;
-  logger: Logger;
-  clock?: () => Date;
-}
 
-export class Ocpp16Session {
+export class Ocpp16Session implements StationSession {
   /** Result of the most recent BootNotification on THIS connection (undefined until one is made). */
   private bootStatus: RegistrationStatus | undefined;
   private readonly clock: () => Date;

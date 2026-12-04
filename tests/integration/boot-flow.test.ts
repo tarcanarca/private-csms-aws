@@ -149,16 +149,19 @@ describe('Phase 1 vertical slice: boot + heartbeat across two gateway replicas',
       const stationId = id('CP');
       const { password } = await op.createStation(stationId);
       const port = gw[0]!.port;
-      expect(await TestCharger.connectExpectRefusal(port, stationId, password, { protocols: ['ocpp2.0.1'] })).toBe(400);
+      expect(await TestCharger.connectExpectRefusal(port, stationId, password, { protocols: ['ocpp2.1'] })).toBe(400);
       expect(await TestCharger.connectExpectRefusal(port, stationId, password, { path: '/elsewhere' })).toBe(404);
       expect(await TestCharger.connectExpectRefusal(port, stationId, password, { path: '/ocpp/bad%20id' })).toBe(404);
     });
-    it('negotiates ocpp1.6 when offered among others', async () => {
+    it('negotiates the first supported subprotocol in the station order (ADR 0007 T1)', async () => {
       const stationId = id('CP');
       const { password } = await op.createStation(stationId);
-      const c = await TestCharger.connect(gw[0]!.port, stationId, password, { protocols: ['ocpp2.0.1', 'ocpp1.6'] });
-      expect(c.ws.protocol).toBe('ocpp1.6');
-      c.close();
+      const a = await TestCharger.connect(gw[0]!.port, stationId, password, { protocols: ['ocpp2.1', 'ocpp1.6', 'ocpp2.0.1'] });
+      expect(a.ws.protocol).toBe('ocpp1.6');
+      a.close();
+      const b = await TestCharger.connect(gw[0]!.port, stationId, password, { protocols: ['ocpp2.0.1', 'ocpp1.6'] });
+      expect(b.ws.protocol).toBe('ocpp2.0.1');
+      b.close();
     });
   });
 

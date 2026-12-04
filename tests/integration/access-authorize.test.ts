@@ -98,7 +98,7 @@ describe('Access module and Authorize end to end', () => {
       expect((await op.call('POST', '/api/v1/drivers', { displayName: '' })).status).toBe(400);
       expect((await op.call('GET', '/api/v1/drivers/not-a-uuid')).status).toBe(400);
       const d = await createDriver();
-      expect((await enrol(d.body['id'] as string, 'x'.repeat(21))).status).toBe(400);
+      expect((await enrol(d.body['id'] as string, 'x'.repeat(37))).status).toBe(400);
     });
   });
 

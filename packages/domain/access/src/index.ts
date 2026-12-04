@@ -26,7 +26,18 @@ export function decideAuthorization(tag: TagForAuthorization | null): Authorizat
   return 'Accepted';
 }
 
-/** OCPP 1.6 IdToken is case-insensitive, so tags are compared in upper case. */
+/**
+ * OCPP 2.0.1 token types that identify a card or key fob and are looked up in the tag table (ADR 0007 R4).
+ * ASSUMPTION(ADR-0007 R8): Local and Central tokens are treated like RFID tags.
+ */
+export const TAG_TABLE_TOKEN_TYPES: ReadonlySet<string> = new Set(['ISO14443', 'ISO15693', 'Local', 'Central']);
+
+/** `undefined` is a 1.6 idTag, which is always looked up. Any other 2.0.1 type is answered Invalid without a lookup. */
+export function usesTagTable(idTokenType: string | undefined): boolean {
+  return idTokenType === undefined || TAG_TABLE_TOKEN_TYPES.has(idTokenType);
+}
+
+/** OCPP idTokens are case-insensitive (1.6 and 2.0.1), so tags are compared in upper case. */
 export function normalizeIdTag(idTag: string): string {
   return idTag.trim().toUpperCase();
 }

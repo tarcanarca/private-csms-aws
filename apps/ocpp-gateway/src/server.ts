@@ -3,15 +3,38 @@ import http from 'node:http';
 import type { Duplex } from 'node:stream';
 import { StationIdSchema } from '@csms/contracts';
 import type { Logger } from '@csms/observability';
-import { SUBPROTOCOL_16, ErrorCode, serializeCallError } from '@csms/ocpp-1.6';
+import { SUBPROTOCOL_16, ErrorCode as ErrorCode16, serializeCallError as serializeCallError16 } from '@csms/ocpp-1.6';
+import { SUBPROTOCOL_201, ErrorCode as ErrorCode201, serializeCallError as serializeCallError201 } from '@csms/ocpp-2.0.1';
 import { WebSocketServer, type RawData, type WebSocket } from 'ws';
 import type { GatewayConfig } from './config.js';
 import { ControlUnavailableError, type ControlPort } from './control-client.js';
 import type { InboundPublisher } from '@csms/messaging';
 import type { ConnectivityReporter } from './connectivity-reporter.js';
 import { Ocpp16Session } from './session.js';
+import { Ocpp201Session } from './session-201.js';
+import type { SessionOptions, StationSession } from './station-session.js';
 
 const CLOSE_SUPERSEDED = 4000;
+
+export type Subprotocol = typeof SUBPROTOCOL_16 | typeof SUBPROTOCOL_201;
+const SUPPORTED_SUBPROTOCOLS: readonly string[] = [SUBPROTOCOL_16, SUBPROTOCOL_201];
+
+/** The first supported subprotocol in the station's own order, or null (ADR 0007 T1). */
+export function selectSubprotocol(offered: Iterable<string>): Subprotocol | null {
+  for (const p of offered) if (SUPPORTED_SUBPROTOCOLS.includes(p)) return p as Subprotocol;
+  return null;
+}
+
+const PROTOCOLS: Record<Subprotocol, { session: (o: SessionOptions) => StationSession; internalError: () => string }> = {
+  [SUBPROTOCOL_16]: {
+    session: (o) => new Ocpp16Session(o),
+    internalError: () => serializeCallError16(null, ErrorCode16.InternalError, 'Internal error'),
+  },
+  [SUBPROTOCOL_201]: {
+    session: (o) => new Ocpp201Session(o),
+    internalError: () => serializeCallError201(null, ErrorCode201.InternalError, 'Internal error'),
+  },
+};
 
 function reject(socket: Duplex, status: number, reason: string, headers: Record<string, string> = {}): void {
   const lines = [`HTTP/1.1 ${status} ${reason}`, 'Connection: close', 'Content-Length: 0'];
@@ -44,7 +67,8 @@ export class GatewayServer {
     this.wss = new WebSocketServer({
       noServer: true,
       maxPayload: config.maxPayloadBytes,
-      handleProtocols: (protocols) => (protocols.has(SUBPROTOCOL_16) ? SUBPROTOCOL_16 : false),
+      // A Set keeps insertion order, which is the order of the Sec-WebSocket-Protocol header.
+      handleProtocols: (protocols) => selectSubprotocol(protocols) ?? false,
     });
     this.http = http.createServer((req, res) => {
       if (req.url === '/healthz') return void res.writeHead(200).end('ok');
@@ -100,7 +124,8 @@ export class GatewayServer {
     const stationId = idParse.data;
 
     const offered = String(req.headers['sec-websocket-protocol'] ?? '').split(',').map((p) => p.trim());
-    if (!offered.includes(SUBPROTOCOL_16)) {
+    const protocol = selectSubprotocol(offered);
+    if (protocol === null) {
       this.logger.info({ stationId, offered }, 'rejecting handshake: no supported OCPP subprotocol');
       return reject(socket, 400, 'Bad Request');
     }
@@ -129,12 +154,13 @@ export class GatewayServer {
       return;
     }
 
-    this.wss.handleUpgrade(req, socket, head, (ws) => this.onConnection(ws, stationId));
+    this.wss.handleUpgrade(req, socket, head, (ws) => this.onConnection(ws, stationId, protocol));
   }
 
-  private onConnection(ws: WebSocket, stationId: string): void {
+  private onConnection(ws: WebSocket, stationId: string, protocol: Subprotocol): void {
     const connectionId = randomUUID();
-    const log = this.logger.child({ stationId, connectionId });
+    const log = this.logger.child({ stationId, connectionId, protocol });
+    const adapter = PROTOCOLS[protocol];
 
     // Newest connection wins on this instance. Cross-instance fencing is Phase 4 (Redis lease + epoch).
     const previous = this.sockets.get(stationId);
@@ -143,7 +169,7 @@ export class GatewayServer {
     log.info('station connected');
     void this.connectivity?.connected(stationId, connectionId);
 
-    const session = new Ocpp16Session({
+    const session = adapter.session({
       stationId,
       connectionId,
       control: this.control,
@@ -170,7 +196,7 @@ export class GatewayServer {
         })
         .catch((err: unknown) => {
           log.error({ err }, 'session failure');
-          if (ws.readyState === ws.OPEN) ws.send(serializeCallError(null, ErrorCode.InternalError, 'Internal error'));
+          if (ws.readyState === ws.OPEN) ws.send(adapter.internalError());
         })
         .finally(() => void queued--);
     });
