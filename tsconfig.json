@@ -17,6 +17,9 @@
       "path": "packages/ocpp-1.6"
     },
     {
+      "path": "packages/ocpp-2.0.1"
+    },
+    {
       "path": "packages/messaging"
     },
     {
