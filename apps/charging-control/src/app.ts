@@ -68,9 +68,9 @@ export function buildApp(deps: {
   const { pool, config, logger } = deps;
   const service = new StationService(new PgStationRepository(pool), config.policy, deps.clock);
   const access = new AccessService(new PgAccessRepository(pool), new IdTagHasher(config.idTagPepper));
-  const sessions = new SessionService(new PgSessionRepository(pool), access);
+  const sessions = new SessionService(new PgSessionRepository(pool), access, logger);
   const transactionEvents = new TransactionEventService(new PgTransactionEventRepository(pool), access, logger);
-  const inbound = new InboundEventService(new PgInboundEventRepository(pool));
+  const inbound = new InboundEventService(new PgInboundEventRepository(pool), logger);
   const sessionQueries = new SessionQueryService(new PgSessionReadRepository(pool));
   const app = Fastify({
     loggerInstance: logger as unknown as FastifyBaseLogger,

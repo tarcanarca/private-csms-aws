@@ -1,11 +1,13 @@
 import type { StartTransactionDecision, StartTransactionRequest } from '@csms/contracts';
 import { planSessionStart, sessionStartedEvent, type SessionRepository } from '@csms/domain-sessions';
+import type { Logger } from '@csms/observability';
 import type { AccessService } from './access-service.js';
 
 export class SessionService {
   constructor(
     private readonly repo: SessionRepository,
     private readonly access: AccessService,
+    private readonly log: Pick<Logger, 'warn' | 'info'> = { warn: () => undefined, info: () => undefined },
   ) {}
 
   /**
@@ -27,6 +29,16 @@ export class SessionService {
       // The conflicting insert waited for the other transaction; its row is visible to this new statement.
       const existing = await tx.findByNaturalKey(planned);
       if (!existing) throw new Error('natural key conflict without a visible session');
+      this.log.info(
+        {
+          stationId: existing.stationId,
+          connectorId: existing.connectorId,
+          transactionId: existing.transactionId,
+          storedOcppMessageId: existing.startOcppMessageId,
+          resentOcppMessageId: planned.startOcppMessageId,
+        },
+        'StartTransaction matched an existing session; returning the stored transactionId',
+      );
       return existing;
     });
     return { transactionId: session.transactionId, authorizationStatus: session.authorizationStatus };
