@@ -68,8 +68,15 @@ export type ConnectivityEvent = z.infer<typeof ConnectivityEventSchema>;
 
 // ---------- Gateway -> Control: authorization (POST /internal/ocpp/authorize) ----------
 
-/** OCPP 1.6 IdToken: at most 20 characters, case-insensitive. */
-export const IdTagSchema = z.string().min(1).max(20);
+/**
+ * Raw idToken, case-insensitive. OCPP 2.0.1 allows 36 characters; the 1.6 schema still limits 1.6 tags to 20
+ * at the gateway (ADR 0007 R4).
+ */
+export const IdTagSchema = z.string().min(1).max(36);
+
+/** OCPP 2.0.1 IdTokenEnumType. Only RFID-like types are looked up in the tag table (ADR 0007 R4). */
+export const IdTokenTypeSchema = z.enum(['Central', 'eMAID', 'ISO14443', 'ISO15693', 'KeyCode', 'Local', 'MacAddress', 'NoAuthorization']);
+export type IdTokenType = z.infer<typeof IdTokenTypeSchema>;
 
 /**
  * Phase 2 returns only these two statuses.
@@ -80,10 +87,14 @@ export type AuthorizationStatus = z.infer<typeof AuthorizationStatusSchema>;
 
 export const AuthorizeRequestSchema = z.object({
   stationId: StationIdSchema,
+  /** Defaults to 1.6 so a gateway from before Phase 3 keeps working during a rolling deploy. */
+  ocppVersion: OcppVersionSchema.default('1.6'),
   connectionId: z.string().uuid(),
   ocppMessageId: z.string().min(1).max(36),
   /** Raw tag. Control hashes it immediately; it is never stored, logged or returned. */
   idTag: IdTagSchema,
+  /** OCPP 2.0.1 only; absent for 1.6. */
+  idTokenType: IdTokenTypeSchema.optional(),
 });
 export type AuthorizeRequest = z.infer<typeof AuthorizeRequestSchema>;
 

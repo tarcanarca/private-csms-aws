@@ -1,0 +1,97 @@
+import type { AuthorizeRequest, BootDecision, BootRequest, StartTransactionRequest } from '@csms/contracts';
+import { createLogger } from '@csms/observability';
+import { describe, expect, it, vi } from 'vitest';
+import { ControlUnavailableError, type ControlPort } from './control-client.js';
+import { selectSubprotocol } from './server.js';
+import { Ocpp201Session } from './session-201.js';
+
+const NOW = new Date('2026-12-04T10:00:00.000Z');
+const accepted: BootDecision = { status: 'Accepted', intervalSeconds: 300, serverTime: NOW.toISOString() };
+const BOOT = { reason: 'PowerUp', chargingStation: { vendorName: 'ACME', model: 'Z2', serialNumber: 'SN9', modem: { iccid: '8931', imsi: '2401' } } };
+
+function make(overrides: Partial<ControlPort> = {}) {
+  const publisher = { publish: vi.fn(async () => undefined) };
+  const control = {
+    authenticate: vi.fn(async () => true),
+    boot: vi.fn(async (_r: BootRequest) => accepted),
+    authorize: vi.fn(async (_r: AuthorizeRequest) => ({ status: 'Accepted' as const })),
+    startTransaction: vi.fn(async (_r: StartTransactionRequest) => ({ transactionId: 1, authorizationStatus: 'Accepted' as const })),
+    ...overrides,
+  } as ControlPort & { boot: ReturnType<typeof vi.fn>; authorize: ReturnType<typeof vi.fn> };
+  const session = new Ocpp201Session({
+    stationId: 'CP1',
+    connectionId: '11111111-1111-4111-8111-111111111111',
+    control,
+    publisher,
+    logger: createLogger('test', 'silent'),
+    clock: () => NOW,
+  });
+  return { control, session, publisher };
+}
+const call = (id: string, action: string, payload: unknown) => JSON.stringify([2, id, action, payload]);
+const parse = (s: string | null) => JSON.parse(s ?? 'null') as unknown[];
+
+describe('selectSubprotocol (ADR 0007 T1)', () => {
+  it('picks the first supported subprotocol in the station order', () => {
+    expect(selectSubprotocol(['ocpp2.0.1', 'ocpp1.6'])).toBe('ocpp2.0.1');
+    expect(selectSubprotocol(['ocpp1.6', 'ocpp2.0.1'])).toBe('ocpp1.6');
+    expect(selectSubprotocol(['ocpp2.1', 'ocpp2.0.1'])).toBe('ocpp2.0.1');
+    expect(selectSubprotocol(['ocpp2.1', ''])).toBeNull();
+    expect(selectSubprotocol(new Set(['ocpp2.0.1']))).toBe('ocpp2.0.1');
+  });
+});
+
+describe('Ocpp201Session', () => {
+  it('maps BootNotification to the canonical request and the decision to a schema-valid CALLRESULT', async () => {
+    const { control, session } = make();
+    const reply = parse(await session.handleMessage(call('b1', 'BootNotification', BOOT)));
+    expect(reply).toEqual([3, 'b1', { status: 'Accepted', currentTime: NOW.toISOString(), interval: 300 }]);
+    expect(control.boot.mock.calls[0]![0]).toMatchObject({
+      stationId: 'CP1', ocppVersion: '2.0.1', ocppMessageId: 'b1',
+      station: { vendor: 'ACME', model: 'Z2', serialNumber: 'SN9', modemIccid: '8931', modemImsi: '2401' },
+      protocolPayload: { reason: 'PowerUp' },
+    });
+  });
+
+  it('answers Heartbeat locally', async () => {
+    const { control, session } = make();
+    expect(parse(await session.handleMessage(call('h', 'Heartbeat', {})))).toEqual([3, 'h', { currentTime: NOW.toISOString() }]);
+    expect(control.boot).not.toHaveBeenCalled();
+  });
+
+  it('uses 2.0.1 error codes for schema and framing violations', async () => {
+    const { control, session } = make();
+    expect(parse(await session.handleMessage(call('1', 'BootNotification', { reason: 'PowerUp' })))[2]).toBe('OccurrenceConstraintViolation');
+    expect(parse(await session.handleMessage('[2,"x"')).slice(0, 3)).toEqual([4, '-1', 'FormatViolation']);
+    expect(parse(await session.handleMessage('[7,"x","y",{}]'))[2]).toBe('MessageTypeNotSupported');
+    expect(parse(await session.handleMessage(call('2', 'NotifyEvent', {})))[2]).toBe('NotSupported');
+    expect(parse(await session.handleMessage(call('3', 'StartTransaction', {})))[2]).toBe('NotImplemented');
+    expect(control.boot).not.toHaveBeenCalled();
+  });
+
+  it('blocks every action except BootNotification after a Rejected boot (ADR 0001 A3)', async () => {
+    const { session } = make({ boot: vi.fn(async () => ({ ...accepted, status: 'Rejected' as const, intervalSeconds: 60 })) });
+    expect(parse(await session.handleMessage(call('b', 'BootNotification', BOOT)))[2]).toMatchObject({ status: 'Rejected', interval: 60 });
+    expect(parse(await session.handleMessage(call('h', 'Heartbeat', {})))[2]).toBe('SecurityError');
+    expect(parse(await session.handleMessage(call('a', 'Authorize', { idToken: { idToken: 'T', type: 'ISO14443' } })))[2]).toBe('SecurityError');
+  });
+
+  it('sends Authorize with the token type and answers idTokenInfo', async () => {
+    const { control, session } = make({ authorize: vi.fn(async () => ({ status: 'Invalid' as const })) });
+    const reply = parse(await session.handleMessage(call('a', 'Authorize', { idToken: { idToken: 'demotag001', type: 'KeyCode' } })));
+    expect(reply).toEqual([3, 'a', { idTokenInfo: { status: 'Invalid' } }]);
+    expect(control.authorize.mock.calls[0]![0]).toMatchObject({ ocppVersion: '2.0.1', idTag: 'demotag001', idTokenType: 'KeyCode' });
+  });
+
+  it('returns InternalError when Control is unavailable', async () => {
+    const { session } = make({ authorize: vi.fn(async () => { throw new ControlUnavailableError('down'); }) });
+    const reply = parse(await session.handleMessage(call('a', 'Authorize', { idToken: { idToken: 'T', type: 'ISO14443' } })));
+    expect(reply.slice(0, 3)).toEqual([4, 'a', 'InternalError']);
+  });
+
+  it('answers NotSupported for actions not wired yet', async () => {
+    const { session } = make();
+    const status = { timestamp: '2026-12-04T10:00:00Z', connectorStatus: 'Occupied', evseId: 1, connectorId: 1 };
+    expect(parse(await session.handleMessage(call('s', 'StatusNotification', status)))[2]).toBe('NotSupported');
+  });
+});

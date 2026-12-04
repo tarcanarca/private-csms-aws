@@ -139,6 +139,7 @@ cmd_up() {
 Local environment is up.
   Operator API   http://127.0.0.1:$CONTROL_PORT/api/v1   (Authorization: Bearer $OPERATOR_API_TOKEN)
   OCPP 1.6J      ws://127.0.0.1:$GATEWAY_PORT/ocpp/<stationId>   (subprotocol ocpp1.6, Basic auth)
+  OCPP 2.0.1     ws://127.0.0.1:$GATEWAY_PORT/ocpp/<stationId>   (subprotocol ocpp2.0.1, Basic auth)
   Demo stations  DEMO-001..003 / password demo-<stationId>      Demo tags DEMOTAG001 (Accepted), 002, 003 (Invalid)
   Queue          $INBOUND_QUEUE_URL (DLQ: csms-local-inbound-dlq)
   Logs           npm run local:logs [-- control|gateway|processor]

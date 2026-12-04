@@ -90,7 +90,7 @@ describe('Ocpp16Session', () => {
     const reply = parse(await session.handleMessage(call('a1', 'Authorize', { idTag: 'TAG1' })));
     expect(reply).toEqual([3, 'a1', { idTagInfo: { status: 'Accepted' } }]);
     expect(control.authorize).toHaveBeenCalledWith({
-      stationId: 'CP1', connectionId: '11111111-1111-4111-8111-111111111111', ocppMessageId: 'a1', idTag: 'TAG1',
+      stationId: 'CP1', ocppVersion: '1.6', connectionId: '11111111-1111-4111-8111-111111111111', ocppMessageId: 'a1', idTag: 'TAG1',
     });
   });
   it('returns Invalid as a normal CALLRESULT', async () => {
