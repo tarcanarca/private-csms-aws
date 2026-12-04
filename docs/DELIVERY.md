@@ -43,7 +43,7 @@ Steps of the script, in order:
 4. **Update.** `update-service` for `charging-control`, `ocpp-gateway` and `charging-event-processor`, in that order, with the new revisions. The desired count is not changed.
 5. **Wait.** Wait until each service's new deployment reports `COMPLETED` and the services are stable. The step fails if a deployment is `FAILED` (circuit breaker rollback) or the wait times out (1200 s).
 
-Not in `cd`: Terraform, smoke tests, production. The Phase 2 smoke test (`npm run smoke:dev`, `tests/smoke/phase2-dev.ts`) is run by hand after a deploy.
+Not in `cd`: Terraform, smoke tests, production. The smoke tests (`npm run smoke:dev` for OCPP 1.6, `tests/smoke/phase2-dev.ts`; `npm run smoke:dev:201` for OCPP 2.0.1, `tests/smoke/phase3-dev.ts`) are run by hand after a deploy. Phase 3 adds no environment variable, secret or Terraform change, so it needs no rollout steps beyond a normal deploy (the migrations `0006` and `0007` run in the `cd` migration step).
 
 ## 2. Planned, not implemented
 

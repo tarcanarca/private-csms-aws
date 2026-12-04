@@ -329,6 +329,8 @@ A local test harness can emulate chargers and failures, but it is **not an archi
 | 6. Operations | Domain incidents, reconciliation, OTEL metrics/logs/traces, alarms | Incidents persist, traces join gateway/worker/domain, queue/DLQ issues visible |
 | 7. Resilience & scale | Load tests to 10k sockets / 5k concurrent sessions, deployment draining, Redis/RDS/SQS faults | Evidence-based capacity plan and documented recovery behavior |
 
+**Status (2026-12-04):** Phases 0 to 3 are built. Phase 3 decisions, including the deliberately deferred late authorization in `TransactionEvent` (`Updated` with `idToken`), are in [ADR 0007](adr/0007-phase-3-ocpp-201.md); the gate is checked by `tests/integration/phase3-acceptance.test.ts`.
+
 Avoid implementing every OCPP action at once; each phase should remain runnable and testable. Do not claim 99.9% or scalability without measured evidence.
 
 ## 13. Decisions that must be settled before substantial implementation
