@@ -11,6 +11,7 @@ import type {
 
 export * from './ports.js';
 export * from './transaction-events.js';
+import { completenessOf, type StreamState } from './transaction-events.js';
 import type { StoredStop } from './ports.js';
 
 export type SessionState = 'Active' | 'Completed';
@@ -248,7 +249,14 @@ export function decodeSessionCursor(raw: string): SessionCursor | null {
   return { startedAt, id };
 }
 
-/** Completeness of a stored session. 2.0.1 gap detection extends this in a later Phase 3 pull request. */
-export function sessionCompleteness(s: { state: SessionState }): 'Active' | 'Complete' {
+/**
+ * Completeness of a stored session (ADR 0007 T10). 1.6: Complete once stopped. 2.0.1: from the ordering state,
+ * so a stored Ended behind a seqNo gap is Incomplete.
+ */
+export function sessionCompleteness(s: {
+  state: SessionState;
+  stream: Pick<StreamState, 'baseSeqNo' | 'nextSeqNo' | 'endedSeqNo'> | null;
+}): 'Active' | 'Incomplete' | 'Complete' {
+  if (s.stream) return completenessOf({ ...s.stream, sessionId: null });
   return s.state === 'Completed' ? 'Complete' : 'Active';
 }

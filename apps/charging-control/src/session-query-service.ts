@@ -1,6 +1,7 @@
 import type { ConnectorView, SessionDetailView, SessionListView, SessionView } from '@csms/contracts';
 import {
   encodeSessionCursor,
+  missingSeqNos,
   sessionCompleteness,
   sessionEnergyWh,
   type SessionListFilter,
@@ -25,6 +26,7 @@ export class SessionQueryService {
     const s = await this.repo.getSession(id);
     if (!s) return null;
     const samples = await this.repo.listMeterSamples(s.id);
+    const missing = await this.missing(s);
     return {
       ...view(s, sessionEnergyWh(s, samples)),
       meterReadings: samples.map((m) => ({
@@ -36,8 +38,16 @@ export class SessionQueryService {
         context: m.context,
         value: m.value,
       })),
-      missingSeqNos: [],
+      missingSeqNos: missing,
     };
+  }
+
+  /** 2.0.1: seqNos never received between the applied prefix and a stored Ended (ADR 0007 T10). */
+  private async missing(s: StoredSession): Promise<number[]> {
+    const st = s.stream;
+    if (!st || st.endedSeqNo === null || st.nextSeqNo === null || st.nextSeqNo > st.endedSeqNo) return [];
+    const stored = await this.repo.listTransactionSeqNos(s.stationId, s.transactionId, st.nextSeqNo, st.endedSeqNo);
+    return missingSeqNos({ ...st, sessionId: s.id }, stored);
   }
 
   connectors(stationId: string): Promise<ConnectorView[] | null> {

@@ -227,6 +227,29 @@ export type TransactionEventStartedRequest = z.infer<typeof TransactionEventStar
 export const TransactionEventStartedDecisionSchema = z.object({ authorizationStatus: AuthorizationStatusSchema.nullable() });
 export type TransactionEventStartedDecision = z.infer<typeof TransactionEventStartedDecisionSchema>;
 
+/** Async TransactionEvent payload (Updated/Ended only). The idToken is never put on the queue (ADR 0007 F1). */
+export const TransactionEventUpdateSchema = z.object({
+  eventType: z.enum(['Updated', 'Ended']),
+  ...transactionEventFields,
+});
+export type TransactionEventUpdate = z.infer<typeof TransactionEventUpdateSchema>;
+
+/** OCPP 2.0.1 StatusNotification: connector on an EVSE, timestamp required. */
+export const EvseStatusNotificationEventSchema = z.object({
+  timestamp: z.string().datetime({ offset: true }),
+  connectorStatus: EvseConnectorStatusSchema,
+  evseId: z.number().int().min(0),
+  connectorId: z.number().int().min(0),
+});
+export type EvseStatusNotificationEvent = z.infer<typeof EvseStatusNotificationEventSchema>;
+
+/** OCPP 2.0.1 standalone MeterValues (outside a transaction). Canonical values, multiplier applied. */
+export const EvseMeterValuesEventSchema = z.object({
+  evseId: z.number().int().min(0),
+  meterValue: z.array(MeterValueSchema).min(1).max(100),
+});
+export type EvseMeterValuesEvent = z.infer<typeof EvseMeterValuesEventSchema>;
+
 const envelopeBase = {
   schemaVersion: z.literal(1),
   /** `<ocppVersion>:<stationId>:<connectionId>:<ocppMessageId>:<eventType>`; unique per inbound message. */
@@ -242,6 +265,9 @@ export const InboundEventEnvelopeSchema = z.discriminatedUnion('eventType', [
   z.object({ ...envelopeBase, eventType: z.literal('StatusNotification'), payload: StatusNotificationEventSchema }),
   z.object({ ...envelopeBase, eventType: z.literal('MeterValues'), payload: MeterValuesEventSchema }),
   z.object({ ...envelopeBase, eventType: z.literal('StopTransaction'), payload: StopTransactionEventSchema }),
+  z.object({ ...envelopeBase, eventType: z.literal('TransactionEvent'), payload: TransactionEventUpdateSchema }),
+  z.object({ ...envelopeBase, eventType: z.literal('EvseStatusNotification'), payload: EvseStatusNotificationEventSchema }),
+  z.object({ ...envelopeBase, eventType: z.literal('EvseMeterValues'), payload: EvseMeterValuesEventSchema }),
 ]);
 export type InboundEventEnvelope = z.infer<typeof InboundEventEnvelopeSchema>;
 export type InboundEventType = InboundEventEnvelope['eventType'];
@@ -256,8 +282,11 @@ export function inboundIdempotencyKey(e: {
   return `${e.ocppVersion}:${e.stationId}:${e.connectionId}:${e.ocppMessageId}:${e.eventType}`;
 }
 
-/** Control's answer to POST /internal/ocpp/events. */
-export const InboundEventOutcomeSchema = z.enum(['applied', 'duplicate', 'stale', 'no_transaction']);
+/**
+ * Control's answer to POST /internal/ocpp/events.
+ * `buffered`: a 2.0.1 TransactionEvent is stored but waits for Started or for a missing seqNo (ADR 0007 R2).
+ */
+export const InboundEventOutcomeSchema = z.enum(['applied', 'duplicate', 'stale', 'no_transaction', 'buffered']);
 export type InboundEventOutcome = z.infer<typeof InboundEventOutcomeSchema>;
 export const InboundEventResultSchema = z.object({ outcome: InboundEventOutcomeSchema });
 export type InboundEventResult = z.infer<typeof InboundEventResultSchema>;

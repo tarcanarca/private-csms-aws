@@ -1,4 +1,5 @@
 import type { AuthorizeRequest, BootDecision, BootRequest, StartTransactionRequest, TransactionEventStartedRequest } from '@csms/contracts';
+import { PublishUnavailableError } from '@csms/messaging';
 import { createLogger } from '@csms/observability';
 import { describe, expect, it, vi } from 'vitest';
 import { ControlUnavailableError, type ControlPort } from './control-client.js';
@@ -90,10 +91,15 @@ describe('Ocpp201Session', () => {
     expect(reply.slice(0, 3)).toEqual([4, 'a', 'InternalError']);
   });
 
-  it('answers NotSupported for actions not wired yet', async () => {
-    const { session } = make();
-    const status = { timestamp: '2026-12-04T10:00:00Z', connectorStatus: 'Occupied', evseId: 1, connectorId: 1 };
-    expect(parse(await session.handleMessage(call('s', 'StatusNotification', status)))[2]).toBe('NotSupported');
+  it('enqueues StatusNotification and MeterValues before acknowledging (ADR 0007 T11)', async () => {
+    const { session, publisher } = make();
+    const status = { timestamp: '2026-12-04T10:00:00Z', connectorStatus: 'Occupied', evseId: 1, connectorId: 2 };
+    expect(parse(await session.handleMessage(call('s', 'StatusNotification', status)))).toEqual([3, 's', {}]);
+    const mv = { evseId: 1, meterValue: [{ timestamp: '2026-12-04T10:00:00Z', sampledValue: [{ value: 3, unitOfMeasure: { unit: 'Wh', multiplier: 3 } }] }] };
+    expect(parse(await session.handleMessage(call('m', 'MeterValues', mv)))).toEqual([3, 'm', {}]);
+    const [a, b] = publisher.publish.mock.calls.map((c) => (c as unknown[])[0]);
+    expect(a).toMatchObject({ ocppVersion: '2.0.1', eventType: 'EvseStatusNotification', idempotencyKey: expect.stringMatching(/^2\.0\.1:CP1:/), payload: status });
+    expect(b).toMatchObject({ eventType: 'EvseMeterValues', payload: { evseId: 1, meterValue: [{ sampledValue: [{ value: '3000', unit: 'Wh' }] }] } });
   });
 
   const STARTED = {
@@ -129,5 +135,24 @@ describe('Ocpp201Session', () => {
     const many = { ...STARTED, meterValue: Array.from({ length: 101 }, () => STARTED.meterValue[0]) };
     expect(parse(await session.handleMessage(call('t', 'TransactionEvent', many)))[2]).toBe('PropertyConstraintViolation');
     expect(control.transactionEventStarted).not.toHaveBeenCalled();
+  });
+
+  it('enqueues Updated/Ended without the idToken and answers {} (ADR 0007 F1: no late authorization)', async () => {
+    const { session, publisher, control } = make();
+    const updated = { ...STARTED, eventType: 'Updated', seqNo: 1, triggerReason: 'Authorized' };
+    expect(parse(await session.handleMessage(call('u', 'TransactionEvent', updated)))).toEqual([3, 'u', {}]);
+    const env = (publisher.publish.mock.calls[0] as unknown[])[0];
+    expect(env).toMatchObject({ eventType: 'TransactionEvent', payload: { eventType: 'Updated', transactionId: 'tx-1', seqNo: 1 } });
+    expect(JSON.stringify(env)).not.toContain('rawtag');
+    expect(control.transactionEventStarted).not.toHaveBeenCalled();
+  });
+
+  it('does not acknowledge an async event when the queue is unavailable', async () => {
+    const { session } = make();
+    (session as unknown as { opts: { publisher: { publish: () => Promise<void> } } }).opts.publisher.publish = async () => {
+      throw new PublishUnavailableError('down');
+    };
+    const ended = { ...STARTED, eventType: 'Ended', seqNo: 2, triggerReason: 'EVCommunicationLost' };
+    expect(parse(await session.handleMessage(call('e', 'TransactionEvent', ended))).slice(0, 3)).toEqual([4, 'e', 'InternalError']);
   });
 });
