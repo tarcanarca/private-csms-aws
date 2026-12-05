@@ -21,7 +21,14 @@ Phase 0 (foundations), the Phase 1 slice and Phase 2 (authorized session, OCPP 1
 `BootNotification` (sync, persisted), `Heartbeat` (gateway-local), `Authorize` and `StartTransaction` (sync, Control),
 and `StatusNotification`, `MeterValues` and `StopTransaction` (async: gateway enqueues to SQS before acknowledging,
 the Event Processor applies them through Control with inbox deduplication). Drivers, RFID tags, sessions and
-connectors are exposed through the operator API. Phases 3 and later are **not built yet**. See ADR 0001 and ADR 0006.
+connectors are exposed through the operator API.
+
+Phase 3 (OCPP 2.0.1) is implemented next to 1.6J: the gateway negotiates `ocpp1.6` or `ocpp2.0.1` (first supported
+in the station's order); `BootNotification`, `Heartbeat` and `Authorize`; `TransactionEvent` `Started` is synchronous,
+`Updated`/`Ended`, `StatusNotification` and `MeterValues` go through SQS. Every TransactionEvent is stored and applied in
+seqNo order; an `Ended` behind a missing seqNo leaves the session `Incomplete` until the gap fills. The session read API
+has one shape for both versions. Late authorization (an `Updated` carrying an `idToken`) is deliberately not built
+(ADR 0007 F1). Phases 4 and later are **not built yet**. See ADR 0001, ADR 0006 and ADR 0007.
 
 ## Layout
 
@@ -31,7 +38,7 @@ apps/charging-control    Fastify HTTP API; domain modules; owns all DB writes
 apps/charging-event-processor  SQS consumer: inbound queue -> Control /internal/ocpp/events
 packages/contracts       Version-independent DTOs and event envelopes (zod)
 packages/ocpp-1.6        Frames, error codes, OCA JSON schemas, 1.6 <-> canonical adapters
-packages/ocpp-2.0.1      2.0.1 frames, error codes, OCA JSON schemas (Phase 3)
+packages/ocpp-2.0.1      2.0.1 frames, error codes, OCA JSON schemas, 2.0.1 <-> canonical adapters
 packages/domain/stations Pure station rules and repository port (no I/O)
 packages/domain/access   Drivers, RFID tags, authorization decision, repository port
 packages/domain/sessions Charging sessions, stop/meter/status rules, repository ports
@@ -71,7 +78,7 @@ npm run local:down                   # stop the services (add -- --containers to
 ```bash
 curl -s -XPOST localhost:8080/api/v1/stations -H 'authorization: Bearer local-operator-token' \
   -H 'content-type: application/json' -d '{"stationId":"CP001"}'    # returns the one-time password
-# connect a charger to ws://localhost:9001/ocpp/CP001 with subprotocol ocpp1.6 and Basic auth CP001:<password>
+# connect a charger to ws://localhost:9001/ocpp/CP001 with subprotocol ocpp1.6 or ocpp2.0.1 and Basic auth CP001:<password>
 ```
 
 ### Demo data

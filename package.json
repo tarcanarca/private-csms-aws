@@ -26,6 +26,7 @@
     "dev:gateway": "npm run build && node apps/ocpp-gateway/dist/main.js",
     "dev:processor": "npm run build && node apps/charging-event-processor/dist/main.js",
     "smoke:dev": "node --experimental-strip-types tests/smoke/phase2-dev.ts",
+    "smoke:dev:201": "node --experimental-strip-types tests/smoke/phase3-dev.ts",
     "local:up": "scripts/local.sh up",
     "local:down": "scripts/local.sh down",
     "local:status": "scripts/local.sh status",
