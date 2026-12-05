@@ -11,7 +11,7 @@ import {
   type InboundTx,
   type TransactionEventData,
 } from '@csms/domain-sessions';
-import { ingestTransactionEvent, transactionEventHash, type AnomalyLog } from './transaction-event-service.js';
+import { ingestTransactionEvent, transactionEventHash } from './transaction-event-service.js';
 
 /**
  * Applies async inbound events. Inbox row, domain effect and outbox row commit in one transaction.
