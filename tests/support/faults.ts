@@ -1,5 +1,5 @@
 import http from 'node:http';
-import type { AddressInfo } from 'node:net';
+import net, { type AddressInfo } from 'node:net';
 import type { Pool } from '@csms/persistence';
 
 export interface PoolFaults {
@@ -101,5 +101,50 @@ export async function switchableProxy(targetUrl: string): Promise<{ url: string;
     setDown: (v) => void (down = v),
     hits: () => hits,
     close: () => new Promise<void>((r) => { server.closeAllConnections(); server.close(() => r()); }),
+  };
+}
+
+/**
+ * A forwarding TCP proxy for a dependency such as Redis. While `down` is set it behaves like an unreachable host:
+ * open connections are destroyed and new ones are closed at once. Switching it back on lets clients reconnect.
+ * Use it instead of stopping the shared docker container, which other test files use at the same time.
+ */
+export async function tcpProxy(
+  targetHost: string,
+  targetPort: number,
+): Promise<{ host: string; port: number; setDown(v: boolean): void; connections(): number; close(): Promise<void> }> {
+  let down = false;
+  let accepted = 0;
+  const sockets = new Set<net.Socket>();
+  const server = net.createServer((client) => {
+    if (down) return void client.destroy();
+    accepted++;
+    const upstream = net.connect(targetPort, targetHost);
+    sockets.add(client).add(upstream);
+    const drop = () => {
+      client.destroy();
+      upstream.destroy();
+      sockets.delete(client);
+      sockets.delete(upstream);
+    };
+    client.on('error', drop).on('close', drop);
+    upstream.on('error', drop).on('close', drop);
+    client.pipe(upstream);
+    upstream.pipe(client);
+  });
+  await new Promise<void>((r) => server.listen(0, '127.0.0.1', r));
+  return {
+    host: '127.0.0.1',
+    port: (server.address() as AddressInfo).port,
+    setDown(v) {
+      down = v;
+      if (v) for (const s of sockets) s.destroy();
+    },
+    connections: () => accepted,
+    close: () =>
+      new Promise<void>((r) => {
+        for (const s of sockets) s.destroy();
+        server.close(() => r());
+      }),
   };
 }
