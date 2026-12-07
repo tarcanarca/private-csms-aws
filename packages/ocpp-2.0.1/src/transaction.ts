@@ -95,6 +95,8 @@ export function toCanonicalTransactionEventStarted(ctx: TransactionContext, p: T
     eventType: 'Started',
     ...canonicalTransactionFields(p),
     ...(p.idToken !== undefined && { idToken: { idToken: p.idToken.idToken, type: p.idToken.type } }),
+    // Set when the transaction answers a RequestStartTransaction (ADR 0008 D5b).
+    ...(p.transactionInfo.remoteStartId !== undefined && { remoteStartId: p.transactionInfo.remoteStartId }),
   };
 }
 

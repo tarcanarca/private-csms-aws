@@ -25,8 +25,8 @@ Configuration may differ only where the difference is intentional and required b
 
 ## When you touch infrastructure
 
-1. Emulated resource settings live once under `infrastructure/config/` (today: `inbound-queue.json`). Terraform reads that file; do not hard-code the values in Terraform.
+1. Emulated resource settings live once under `infrastructure/config/` (today: `inbound-queue.json` and `redis.json`). Terraform reads that file; do not hard-code the values in Terraform.
 2. Apply the change to every copy listed in ENVIRONMENTS section 9: Terraform, `infrastructure/local/` (ElasticMQ), `tests/support/` (test queues).
 3. Extend `tests/parity/` so the setting is checked.
 4. Document any exception in the deviating file and in the ENVIRONMENTS table, with the reason.
-5. Adding a new emulated resource (for example Redis in Phase 4) means a new shared definition, local and test copies, and a parity test in the same pull request.
+5. Adding a new emulated resource (Redis, added in Phase 4, is the worked example: `redis.json`, compose service, `tests/support/redis.ts`, `tests/parity/redis.test.ts`) means a new shared definition, local and test copies, and a parity test in the same pull request.
