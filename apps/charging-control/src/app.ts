@@ -3,6 +3,7 @@ import {
   AuthenticateStationRequestSchema,
   AuthorizeRequestSchema,
   BootRequestSchema,
+  ClaimCommandRequestSchema,
   ConnectivityEventSchema,
   CreateDriverRequestSchema,
   CreateStationRequestSchema,
@@ -19,11 +20,13 @@ import {
   TagAlreadyEnrolledError,
   VersionConflictError,
 } from '@csms/domain-access';
+import { DEFAULT_COMMAND_TIMINGS } from '@csms/domain-commands';
 import type { Logger } from '@csms/observability';
 import { StationAlreadyExistsError } from '@csms/domain-stations';
 import { ConflictingEventError, decodeSessionCursor, UnknownTransactionError } from '@csms/domain-sessions';
 import {
   PgAccessRepository,
+  PgCommandRepository,
   PgInboundEventRepository,
   PgSessionReadRepository,
   PgSessionRepository,
@@ -35,6 +38,13 @@ import Fastify, { LogController, type FastifyBaseLogger, type FastifyInstance } 
 import { ZodError, z } from 'zod';
 import type { ControlConfig } from './config.js';
 import { AccessService } from './access-service.js';
+import {
+  ClaimRejectedError,
+  CommandService,
+  ConflictingIdempotencyKeyError,
+  SessionNotActiveError,
+  TagNotEligibleError,
+} from './command-service.js';
 import { InboundEventService } from './inbound-event-service.js';
 import { SessionQueryService } from './session-query-service.js';
 import { SessionService } from './session-service.js';
@@ -61,16 +71,28 @@ function isDependencyFailure(err: unknown): boolean {
 
 export function buildApp(deps: {
   pool: Pool;
-  config: Pick<ControlConfig, 'internalApiToken' | 'operatorApiToken' | 'policy' | 'idTagPepper'>;
+  config: Pick<ControlConfig, 'internalApiToken' | 'operatorApiToken' | 'policy' | 'idTagPepper'> &
+    Partial<Pick<ControlConfig, 'commandTimings'>>;
   logger: Logger;
   clock?: () => Date;
 }): FastifyInstance {
   const { pool, config, logger } = deps;
   const service = new StationService(new PgStationRepository(pool), config.policy, deps.clock);
   const access = new AccessService(new PgAccessRepository(pool), new IdTagHasher(config.idTagPepper));
-  const sessions = new SessionService(new PgSessionRepository(pool), access, logger);
-  const transactionEvents = new TransactionEventService(new PgTransactionEventRepository(pool), access, logger);
-  const inbound = new InboundEventService(new PgInboundEventRepository(pool), logger);
+  const timings = config.commandTimings ?? DEFAULT_COMMAND_TIMINGS;
+  const observation = { matchWindowMs: timings.matchWindowMs, clock: deps.clock ?? (() => new Date()) };
+  const sessions = new SessionService(new PgSessionRepository(pool), access, logger, observation);
+  const transactionEvents = new TransactionEventService(new PgTransactionEventRepository(pool), access, logger, observation);
+  const inbound = new InboundEventService(new PgInboundEventRepository(pool), logger, observation);
+  const commands = new CommandService(
+    new PgCommandRepository(pool),
+    access,
+    new PgStationRepository(pool),
+    new PgSessionReadRepository(pool),
+    timings,
+    logger,
+    deps.clock,
+  );
   const sessionQueries = new SessionQueryService(new PgSessionReadRepository(pool));
   const app = Fastify({
     loggerInstance: logger as unknown as FastifyBaseLogger,
@@ -110,6 +132,18 @@ export function buildApp(deps: {
     if (err instanceof ConflictingEventError) {
       req.log.warn({ err: err.message }, 'conflicting inbound event');
       return reply.code(422).send({ error: { code: 'conflicting_event', message: err.message } });
+    }
+    if (err instanceof TagNotEligibleError) {
+      return reply.code(422).send({ error: { code: 'tag_not_eligible', message: err.message } });
+    }
+    if (err instanceof ConflictingIdempotencyKeyError) {
+      return reply.code(422).send({ error: { code: 'idempotency_key_conflict', message: err.message } });
+    }
+    if (err instanceof SessionNotActiveError) {
+      return reply.code(409).send({ error: { code: 'session_not_active', message: err.message } });
+    }
+    if (err instanceof ClaimRejectedError) {
+      return reply.code(409).send({ error: { code: err.code, message: err.message } });
     }
     if (err instanceof NotFoundError) {
       return reply.code(404).send({ error: { code: 'not_found', message: err.message } });
@@ -177,6 +211,24 @@ export function buildApp(deps: {
   app.post('/internal/ocpp/events', { bodyLimit: 256 * 1024 }, async (req) => {
     const body = InboundEventEnvelopeSchema.parse(req.body);
     return { outcome: await inbound.process(body) };
+  });
+
+  // Gateway: fenced claim of a Queued command. The response carries the raw idTag of a remote start: never log it.
+  app.post('/internal/commands/:id/claim', async (req) => {
+    const { id } = z.object({ id: z.string().uuid() }).parse(req.params);
+    return commands.claim(id, ClaimCommandRequestSchema.parse(req.body));
+  });
+  app.get('/internal/stations/:stationId/commands', async (req) => {
+    const { stationId } = z.object({ stationId: StationIdSchema }).parse(req.params);
+    z.object({ state: z.literal('Queued') }).parse(req.query);
+    return { items: await commands.internalListQueuedForStation(stationId) };
+  });
+  app.post('/internal/commands/sweep', async () => commands.sweep());
+  app.get('/internal/commands/:id', async (req, reply) => {
+    const { id } = z.object({ id: z.string().uuid() }).parse(req.params);
+    const c = await commands.internalGet(id);
+    if (!c) return reply.code(404).send({ error: { code: 'not_found', message: 'Command not found' } });
+    return c;
   });
 
   // ----- Operator API -----

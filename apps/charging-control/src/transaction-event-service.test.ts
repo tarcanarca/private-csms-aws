@@ -5,6 +5,7 @@ import {
   type MeterSample,
   type NewSession201,
   type OutboxEvent,
+  type SessionStartObserved,
   type Session201,
   type StoredStop,
   type StoredTransactionEvent,
@@ -23,11 +24,13 @@ interface State {
   sessions: Map<string, Session201 & { state: 'Active' | 'Completed'; stop: StoredStop | null; chargingState: string | null; idTagHint: string | null }>;
   samples: Map<string, Set<string>>;
   outbox: OutboxEvent[];
+  started: SessionStartObserved[];
+  ended: Array<{ stationId: string; sessionId: string }>;
 }
 
 /** In-memory repository (rule P1). A failed unit of work leaves the state untouched, like ROLLBACK. */
 class FakeRepo implements TransactionEventRepository {
-  state: State = { streams: new Map(), events: new Map(), sessions: new Map(), samples: new Map(), outbox: [] };
+  state: State = { streams: new Map(), events: new Map(), sessions: new Map(), samples: new Map(), outbox: [], started: [], ended: [] };
   failCommit = false;
   private n = 0;
 
@@ -77,6 +80,8 @@ class FakeRepo implements TransactionEventRepository {
         return true;
       },
       appendOutbox: async (e) => void s.outbox.push(e),
+      observeSessionStarted: async (o) => void s.started.push(o),
+      observeSessionEnded: async (o) => void s.ended.push(o),
     };
     const result = await work(tx);
     if (this.failCommit) throw new Error('Failed to commit');
@@ -172,4 +177,24 @@ describe('TransactionEventService.started (in-memory repository)', () => {
     expect(repo.state.samples.get(s!.id)?.size).toBe(2);
     expect([...repo.state.streams.values()][0]).toMatchObject({ baseSeqNo: 0, nextSeqNo: 2, endedSeqNo: null });
   });
+  it('offers the new session with remoteStartId and EVSE to remote commands, once', async () => {
+    const { repo, service } = setup();
+    await service.started(started({ remoteStartId: 42 }));
+    await service.started(started({ remoteStartId: 42, ocppMessageId: 'm2' }));
+    expect(repo.state.started).toHaveLength(1);
+    expect(repo.state.started[0]).toMatchObject({ stationId: 'CP1', protocol: '2.0.1', evseId: 1, connectorId: 1, remoteStartId: 42 });
+    expect(repo.state.started[0]!.idTagHash).toMatch(/^[0-9a-f]{64}$/);
+    expect(JSON.stringify(repo.state.started)).not.toContain('rawtag1');
+  });
+  it('offers the ended session to remote commands when Ended is applied', async () => {
+    const { repo, service } = setup();
+    await service.started(started());
+    const ended = { eventType: 'Ended' as const, seqNo: 1, timestamp: '2026-12-04T10:30:00Z', triggerReason: 'EVDeparted', stoppedReason: 'Local' };
+    await repo.withTransaction((tx) =>
+      ingestTransactionEvent(tx, { stationId: 'CP1', transactionId: 'tx-1', data: ended, payloadHash: transactionEventHash(ended), receivedAt: '2026-12-04T10:30:01.000Z' }),
+    );
+    const [s] = [...repo.state.sessions.values()];
+    expect(repo.state.ended).toEqual([{ stationId: 'CP1', sessionId: s!.id }]);
+  });
 });
+

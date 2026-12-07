@@ -1,3 +1,4 @@
+import { isTerminal } from '@csms/domain-commands';
 import type {
   ActiveOrCompletedSession,
   ConnectorStatusUpdate,
@@ -8,6 +9,7 @@ import type {
   SessionState,
   SessionStop,
 } from '@csms/domain-sessions';
+import { commandTx } from './command-repository.js';
 import { withTransaction, type Pool, type Queryable } from './db.js';
 import { insertMeterSamples } from './meter-samples.js';
 import { appendOutbox } from './session-repository.js';
@@ -16,6 +18,13 @@ import { transactionEventTx } from './transaction-event-repository.js';
 function inboundTx(q: Queryable): InboundTx {
   return {
     ...transactionEventTx(q),
+    async applyCommandOutcome(input) {
+      const commands = commandTx(q);
+      const r = await commands.applyOutcome(input);
+      // The repository scrubs on every terminal transition; this covers an outcome arriving at an already terminal command.
+      if (r.command && isTerminal(r.command.state)) await commands.scrubPayload(r.command.id);
+      return { found: r.command !== null, attemptUpdated: r.attemptUpdated };
+    },
     async applyEvseConnectorStatus(u) {
       const { rowCount } = await q.query(
         `INSERT INTO station.evse_connector (station_id, evse_id, connector_id, status, status_at)

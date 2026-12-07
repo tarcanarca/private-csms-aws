@@ -1,4 +1,5 @@
 import { MIN_PEPPER_BYTES } from '@csms/domain-access';
+import { DEFAULT_COMMAND_TIMINGS, type CommandTimings } from '@csms/domain-commands';
 import { DEFAULT_STATION_POLICY, type StationPolicy } from '@csms/domain-stations';
 
 export interface ControlConfig {
@@ -10,6 +11,8 @@ export interface ControlConfig {
   dbPoolMax: number;
   /** Secret key for HMAC of RFID tags (csms-<env>/idtag-pepper). At least 32 bytes. */
   idTagPepper: string;
+  /** Remote command timings (ADR 0008). Control uses the TTL, match window and stale-dispatch threshold. */
+  commandTimings: CommandTimings;
 }
 
 function required(env: NodeJS.ProcessEnv, key: string): string {
@@ -36,7 +39,21 @@ export function loadConfig(env: NodeJS.ProcessEnv = process.env): ControlConfig 
   if (Buffer.byteLength(idTagPepper, 'utf8') < MIN_PEPPER_BYTES) {
     throw new Error(`IDTAG_PEPPER must be at least ${MIN_PEPPER_BYTES} bytes`);
   }
+  const d = DEFAULT_COMMAND_TIMINGS;
+  const ttlDefaultSeconds = intFrom(env, 'COMMAND_TTL_DEFAULT_SECONDS', d.ttlDefaultSeconds);
+  if (ttlDefaultSeconds < d.ttlMinSeconds || ttlDefaultSeconds > d.ttlMaxSeconds) {
+    throw new Error(`COMMAND_TTL_DEFAULT_SECONDS must be from ${d.ttlMinSeconds} to ${d.ttlMaxSeconds}`);
+  }
+  const responseTimeoutMs = intFrom(env, 'COMMAND_RESPONSE_TIMEOUT_MS', d.responseTimeoutMs);
   return {
+    commandTimings: {
+      ...d,
+      ttlDefaultSeconds,
+      responseTimeoutMs,
+      matchWindowMs: intFrom(env, 'COMMAND_MATCH_WINDOW_MS', d.matchWindowMs),
+      // Default follows the ADR rule: response timeout + 30 s.
+      staleDispatchThresholdMs: intFrom(env, 'COMMAND_STALE_DISPATCH_MS', responseTimeoutMs + 30_000),
+    },
     idTagPepper,
     port: intFrom(env, 'PORT', 8080),
     databaseUrl: required(env, 'DATABASE_URL'),

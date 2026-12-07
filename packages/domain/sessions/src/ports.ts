@@ -1,5 +1,5 @@
 /** Repository port for the session module (rule P1, ADR 0003). */
-import type { AuthorizationStatus, ConnectorView, OcppVersion } from '@csms/contracts';
+import type { AuthorizationStatus, CommandOutcomeKind, ConnectorView, OcppVersion } from '@csms/contracts';
 import type {
   MeterSample,
   NewSession,
@@ -12,7 +12,28 @@ import type {
 } from './index.js';
 import type { StoredTransactionEvent, StreamState, TransactionEventData } from './transaction-events.js';
 
-export interface SessionTx {
+/** A session that was just created, offered to the command module in the same transaction (ADR 0008). */
+export interface SessionStartObserved {
+  stationId: string;
+  protocol: OcppVersion;
+  sessionId: string;
+  idTagHash: string | null;
+  connectorId: number | null;
+  evseId: number | null;
+  /** 2.0.1 `transactionInfo.remoteStartId`. */
+  remoteStartId: number | null;
+  /** ISO 8601: Control clock when the session was recorded. */
+  observedAt: string;
+}
+/**
+ * Lets a session-changing transaction complete matching remote commands in the same transaction
+ * (ADR 0008 D5). Implemented by the persistence layer on the transaction's own connection.
+ */
+export interface CommandObservations {
+  observeSessionStarted(observation: SessionStartObserved, matchWindowMs: number, now: string): Promise<void>;
+  observeSessionEnded(observation: { stationId: string; sessionId: string }, now: string): Promise<void>;
+}
+export interface SessionTx extends Pick<CommandObservations, 'observeSessionStarted'> {
   /** Record that the connector exists (idempotent). */
   ensureConnector(stationId: string, connectorId: number): Promise<void>;
   /**
@@ -68,7 +89,22 @@ export interface EvseConnectorStatusUpdate {
  * One transaction for inbox + domain effect + outbox (architecture section 7). Includes the TransactionEvent
  * operations so a 2.0.1 Updated/Ended is stored and projected in the same transaction as its inbox row.
  */
+export interface CommandOutcomeInput {
+  commandId: string;
+  attemptId: string;
+  outcome: CommandOutcomeKind;
+  responsePayload: Record<string, unknown> | null;
+  respondedAt: string;
+}
+export interface CommandOutcomeApplied {
+  /** False when the command or attempt is unknown. */
+  found: boolean;
+  /** False when this attempt already had an outcome (redelivery). */
+  attemptUpdated: boolean;
+}
 export interface InboundTx extends TransactionEventTx {
+  /** Records a gateway CALL outcome on the command in this transaction (ADR 0008). Scrubs the payload when terminal. */
+  applyCommandOutcome(input: CommandOutcomeInput): Promise<CommandOutcomeApplied>;
   /** 2.0.1: creates the EVSE connector if needed; updates status only if strictly newer. Returns whether it applied. */
   applyEvseConnectorStatus(update: EvseConnectorStatusUpdate): Promise<boolean>;
   /**
@@ -192,7 +228,7 @@ export interface NewTransactionEvent {
 }
 
 /** One transaction (shared client) for storing and projecting TransactionEvents. */
-export interface TransactionEventTx {
+export interface TransactionEventTx extends CommandObservations {
   /**
    * Create the stream row if absent, then lock it (`SELECT ... FOR UPDATE`). Serializes all events of one
    * station transaction across replicas until COMMIT.

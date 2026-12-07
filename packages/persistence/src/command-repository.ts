@@ -23,6 +23,7 @@ import {
   type StoredCommand,
   type SweepContext,
 } from '@csms/domain-commands';
+import type { CommandObservations } from '@csms/domain-sessions';
 import { withTransaction, type Pool, type Queryable } from './db.js';
 
 interface CommandRow {
@@ -408,6 +409,22 @@ export function commandTx(q: Queryable): CommandTx {
         [commandId, TERMINAL_LIST],
       );
       return (rowCount ?? 0) > 0;
+    },
+  };
+}
+
+/**
+ * Command matching on the caller's own connection, so a session change and the command it completes commit or
+ * roll back together (ADR 0008 D5). Used by the session repositories.
+ */
+export function commandObservations(q: Queryable): CommandObservations {
+  const tx = commandTx(q);
+  return {
+    async observeSessionStarted(o, matchWindowMs, now) {
+      await tx.matchStartObservation(o, matchWindowMs, now);
+    },
+    async observeSessionEnded(o, now) {
+      await tx.matchStopObservation({ stationId: o.stationId, endedSessionId: o.sessionId }, now);
     },
   };
 }

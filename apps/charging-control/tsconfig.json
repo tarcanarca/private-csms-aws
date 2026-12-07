@@ -30,6 +30,9 @@
     },
     {
       "path": "../../packages/domain/sessions"
+    },
+    {
+      "path": "../../packages/domain/commands"
     }
   ]
 }
