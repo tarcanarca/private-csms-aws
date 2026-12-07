@@ -22,6 +22,8 @@ export function gatewayConfig(over: Partial<GatewayConfig> & { controlBaseUrl: s
     startTransactionTimeoutMs: 2_000,
     transactionEventTimeoutMs: 2_000,
     connectivityTimeoutMs: 2_000,
+    commandClaimTimeoutMs: 2_000,
+    commandResponseTimeoutMs: 30_000,
     inboundQueueUrl: 'http://unused.invalid/queue',
     awsRegion: 'elasticmq',
     sqsEndpoint: undefined,

@@ -74,6 +74,10 @@ export class TestCharger {
     return this.next();
   }
 
+  /** Answers a CALL the gateway sent to this charger (CSMS-initiated, ADR 0008). */
+  respond(callId: string, payload: unknown): void {
+    this.ws.send(JSON.stringify([3, callId, payload]));
+  }
   close(): void {
     this.ws.close();
   }

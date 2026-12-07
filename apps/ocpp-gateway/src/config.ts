@@ -9,6 +9,10 @@ export interface GatewayConfig {
   /** OCPP 2.0.1 TransactionEvent Started, sync (ADR 0007 T12). */
   transactionEventTimeoutMs: number;
   connectivityTimeoutMs: number;
+  /** Claim and queued-list calls to Control for outbound commands (ADR 0008). */
+  commandClaimTimeoutMs: number;
+  /** How long a CSMS-initiated CALL waits for the station's response (ADR 0008; also drives Control's stale-dispatch default). */
+  commandResponseTimeoutMs: number;
   /** SQS queue for async inbound events (csms-<env>-inbound). */
   inboundQueueUrl: string;
   awsRegion: string;
@@ -52,6 +56,8 @@ export function loadConfig(env: NodeJS.ProcessEnv = process.env): GatewayConfig 
     startTransactionTimeoutMs: int(env, 'START_TRANSACTION_TIMEOUT_MS', 5_000),
     transactionEventTimeoutMs: int(env, 'TRANSACTION_EVENT_TIMEOUT_MS', 5_000),
     connectivityTimeoutMs: int(env, 'CONNECTIVITY_TIMEOUT_MS', 2_000),
+    commandClaimTimeoutMs: int(env, 'COMMAND_CLAIM_TIMEOUT_MS', 5_000),
+    commandResponseTimeoutMs: int(env, 'COMMAND_RESPONSE_TIMEOUT_MS', 30_000),
     inboundQueueUrl,
     awsRegion,
     sqsEndpoint: env['SQS_ENDPOINT'] || undefined,
