@@ -1,6 +1,6 @@
 import type { DriverView, IdTagView, StartTransactionRequest } from '@csms/contracts';
 import { IdTagHasher, type AccessRepository } from '@csms/domain-access';
-import type { NewSession, OutboxEvent, SessionRecord, SessionRepository, SessionTx } from '@csms/domain-sessions';
+import type { NewSession, OutboxEvent, SessionRecord, SessionRepository, SessionStartObserved, SessionTx } from '@csms/domain-sessions';
 import { describe, expect, it } from 'vitest';
 import { AccessService } from './access-service.js';
 import { SessionService } from './session-service.js';
@@ -8,10 +8,11 @@ import { SessionService } from './session-service.js';
 class FakeSessions implements SessionRepository {
   sessions: SessionRecord[] = [];
   outbox: OutboxEvent[] = [];
+  observed: SessionStartObserved[] = [];
   failCommit = false;
   private nextTx = 1;
   async withTransaction<T>(work: (tx: SessionTx) => Promise<T>): Promise<T> {
-    const staged: { s: SessionRecord[]; o: OutboxEvent[] } = { s: [], o: [] };
+    const staged: { s: SessionRecord[]; o: OutboxEvent[]; obs: SessionStartObserved[] } = { s: [], o: [], obs: [] };
     const key = (s: NewSession) => `${s.stationId}|${s.connectorId}|${s.idTagHash}|${s.startedAt}|${s.meterStartWh}`;
     const tx: SessionTx = {
       ensureConnector: async () => undefined,
@@ -23,11 +24,13 @@ class FakeSessions implements SessionRepository {
       },
       findByNaturalKey: async (k) => [...this.sessions, ...staged.s].find((x) => key(x as NewSession) === key(k as NewSession)) ?? null,
       appendOutbox: async (e) => void staged.o.push(e),
+      observeSessionStarted: async (o) => void staged.obs.push(o),
     };
     const result = await work(tx);
     if (this.failCommit) throw new Error('Failed to commit');
     this.sessions.push(...staged.s);
     this.outbox.push(...staged.o);
+    this.observed.push(...staged.obs);
     return result;
   }
 }
@@ -63,6 +66,14 @@ describe('SessionService.startTransaction (in-memory repository)', () => {
     expect(repo.outbox.map((e) => e.eventType)).toEqual(['SessionStarted']);
   });
 
+  it('offers a new session to remote commands once, with the tag hash and no raw tag', async () => {
+    const { repo, service } = setup();
+    await service.startTransaction(req());
+    await service.startTransaction(req({ ocppMessageId: 'm2' }));
+    expect(repo.observed).toHaveLength(1);
+    expect(repo.observed[0]).toMatchObject({ stationId: 'CP1', protocol: '1.6', sessionId: 's1', connectorId: 1, evseId: null, remoteStartId: null });
+    expect(JSON.stringify(repo.observed)).not.toContain('"TAG"');
+  });
   it('returns the same transactionId for a resend with a new message id and connection, writing nothing', async () => {
     const { repo, service } = setup();
     const first = await service.startTransaction(req());

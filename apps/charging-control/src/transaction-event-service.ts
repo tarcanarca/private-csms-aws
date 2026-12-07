@@ -18,6 +18,7 @@ import {
   type TransactionEventTx,
 } from '@csms/domain-sessions';
 import type { AccessService } from './access-service.js';
+import { DEFAULT_OBSERVATION, type ObservationOptions } from './session-service.js';
 
 export type TransactionEventOutcome = 'applied' | 'duplicate' | 'buffered' | 'stale';
 
@@ -28,7 +29,9 @@ export interface IngestInput {
   payloadHash: string;
   receivedAt: string;
   /** Present only on the sync Started path, which is the only way a session is created. */
-  start?: { auth: StartAuthorization; connectionId: string; ocppMessageId: string };
+  start?: { auth: StartAuthorization; connectionId: string; ocppMessageId: string; remoteStartId: number | null };
+  /** Offers the new or ended session to remote commands (ADR 0008). Defaults to the default match window and the system clock. */
+  observation?: ObservationOptions;
 }
 
 export interface AnomalyLog {
@@ -65,6 +68,7 @@ export async function ingestTransactionEvent(
 
   let session: Session201 | null = recorded.sessionId ? await tx.getSession201(recorded.sessionId) : null;
   let stop: StoredStop | null = null;
+  const observation = input.observation ?? DEFAULT_OBSERVATION;
   const applied: number[] = [];
   for (const step of steps) {
     switch (step.kind) {
@@ -87,6 +91,21 @@ export async function ingestTransactionEvent(
           startOcppMessageId: input.start.ocppMessageId,
           receivedAt: input.receivedAt,
         });
+        const now = observation.clock().toISOString();
+        await tx.observeSessionStarted(
+          {
+            stationId,
+            protocol: '2.0.1',
+            sessionId: session.id,
+            idTagHash: input.start.auth.idTagHash,
+            connectorId: d.connectorId ?? null,
+            evseId: d.evseId ?? null,
+            remoteStartId: input.start.remoteStartId,
+            observedAt: now,
+          },
+          observation.matchWindowMs,
+          now,
+        );
         break;
       }
       case 'applyMeter':
@@ -98,6 +117,7 @@ export async function ingestTransactionEvent(
       case 'complete':
         stop = step.stop;
         await tx.completeSession201(requireSession(session, transactionId).id, step.stop);
+        await tx.observeSessionEnded({ stationId, sessionId: requireSession(session, transactionId).id }, observation.clock().toISOString());
         break;
       case 'outbox': {
         const s = requireSession(session, transactionId);
@@ -149,6 +169,7 @@ export class TransactionEventService {
     private readonly repo: TransactionEventRepository,
     private readonly access: AccessService,
     private readonly log?: AnomalyLog,
+    private readonly observation: ObservationOptions = DEFAULT_OBSERVATION,
   ) {}
 
   async started(req: TransactionEventStartedRequest): Promise<TransactionEventStartedDecision> {
@@ -168,7 +189,9 @@ export class TransactionEventService {
             auth: { idTagHash: tag?.hash ?? null, idTagHint: tag?.hint ?? null, authorizationStatus: tag?.status ?? null },
             connectionId: req.connectionId,
             ocppMessageId: req.ocppMessageId,
+            remoteStartId: req.remoteStartId ?? null,
           },
+          observation: this.observation,
         },
         this.log,
       );

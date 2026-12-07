@@ -8,6 +8,7 @@ import type {
   BootDecision,
   BootRequest,
   ConnectivityEvent,
+  ConnectivityResult,
   RegistrationStatus,
   StationView,
 } from '@csms/contracts';
@@ -38,6 +39,10 @@ export interface StationRepository {
   insertStation(stationId: string, status: RegistrationStatus, credentialHash: string): Promise<StationRecord>;
   getStation(stationId: string): Promise<StationRecord | null>;
   listStations(limit: number, after?: string): Promise<StationRecord[]>;
-  /** Single atomic statement. Returns false when the station does not exist. */
-  recordConnectivity(stationId: string, event: ConnectivityEvent): Promise<boolean>;
+  /**
+   * Single atomic statement. Null when the station does not exist. A non-stale `connected` report increments the
+   * fencing epoch in the same UPDATE that sets the connection and returns it as `connectionEpoch`; a stale one
+   * returns `superseded`. Other events return `{ recorded: true }`.
+   */
+  recordConnectivity(stationId: string, event: ConnectivityEvent): Promise<ConnectivityResult | null>;
 }

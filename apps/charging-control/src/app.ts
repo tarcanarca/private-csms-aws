@@ -3,11 +3,15 @@ import {
   AuthenticateStationRequestSchema,
   AuthorizeRequestSchema,
   BootRequestSchema,
+  ClaimCommandRequestSchema,
+  CommandStateSchema,
   ConnectivityEventSchema,
   CreateDriverRequestSchema,
   CreateStationRequestSchema,
   EnrolTagRequestSchema,
   InboundEventEnvelopeSchema,
+  RemoteStartRequestSchema,
+  RemoteStopRequestSchema,
   StartTransactionRequestSchema,
   StationIdSchema,
   TransactionEventStartedRequestSchema,
@@ -19,11 +23,13 @@ import {
   TagAlreadyEnrolledError,
   VersionConflictError,
 } from '@csms/domain-access';
+import { DEFAULT_COMMAND_TIMINGS } from '@csms/domain-commands';
 import type { Logger } from '@csms/observability';
 import { StationAlreadyExistsError } from '@csms/domain-stations';
 import { ConflictingEventError, decodeSessionCursor, UnknownTransactionError } from '@csms/domain-sessions';
 import {
   PgAccessRepository,
+  PgCommandRepository,
   PgInboundEventRepository,
   PgSessionReadRepository,
   PgSessionRepository,
@@ -35,6 +41,13 @@ import Fastify, { LogController, type FastifyBaseLogger, type FastifyInstance } 
 import { ZodError, z } from 'zod';
 import type { ControlConfig } from './config.js';
 import { AccessService } from './access-service.js';
+import {
+  ClaimRejectedError,
+  CommandService,
+  ConflictingIdempotencyKeyError,
+  SessionNotActiveError,
+  TagNotEligibleError,
+} from './command-service.js';
 import { InboundEventService } from './inbound-event-service.js';
 import { SessionQueryService } from './session-query-service.js';
 import { SessionService } from './session-service.js';
@@ -61,16 +74,28 @@ function isDependencyFailure(err: unknown): boolean {
 
 export function buildApp(deps: {
   pool: Pool;
-  config: Pick<ControlConfig, 'internalApiToken' | 'operatorApiToken' | 'policy' | 'idTagPepper'>;
+  config: Pick<ControlConfig, 'internalApiToken' | 'operatorApiToken' | 'policy' | 'idTagPepper'> &
+    Partial<Pick<ControlConfig, 'commandTimings'>>;
   logger: Logger;
   clock?: () => Date;
 }): FastifyInstance {
   const { pool, config, logger } = deps;
   const service = new StationService(new PgStationRepository(pool), config.policy, deps.clock);
   const access = new AccessService(new PgAccessRepository(pool), new IdTagHasher(config.idTagPepper));
-  const sessions = new SessionService(new PgSessionRepository(pool), access, logger);
-  const transactionEvents = new TransactionEventService(new PgTransactionEventRepository(pool), access, logger);
-  const inbound = new InboundEventService(new PgInboundEventRepository(pool), logger);
+  const timings = config.commandTimings ?? DEFAULT_COMMAND_TIMINGS;
+  const observation = { matchWindowMs: timings.matchWindowMs, clock: deps.clock ?? (() => new Date()) };
+  const sessions = new SessionService(new PgSessionRepository(pool), access, logger, observation);
+  const transactionEvents = new TransactionEventService(new PgTransactionEventRepository(pool), access, logger, observation);
+  const inbound = new InboundEventService(new PgInboundEventRepository(pool), logger, observation);
+  const commands = new CommandService(
+    new PgCommandRepository(pool),
+    access,
+    new PgStationRepository(pool),
+    new PgSessionReadRepository(pool),
+    timings,
+    logger,
+    deps.clock,
+  );
   const sessionQueries = new SessionQueryService(new PgSessionReadRepository(pool));
   const app = Fastify({
     loggerInstance: logger as unknown as FastifyBaseLogger,
@@ -79,6 +104,13 @@ export function buildApp(deps: {
     logController: new LogController({ disableRequestLogging: (req) => req.url === '/healthz' }),
   });
 
+  // An empty body with content-type: application/json is `{}` (sweep and remote-stop have no required fields).
+  // Anything else goes through Fastify's own parser, which keeps the strict JSON and prototype-poisoning handling.
+  const strictJson = app.getDefaultJsonParser('error', 'error');
+  app.addContentTypeParser('application/json', { parseAs: 'string' }, (req, body, done) => {
+    if (body === '') return done(null, {});
+    strictJson(req, body as string, done);
+  });
   app.addHook('onRequest', async (req, reply) => {
     const path = req.url.split('?')[0] ?? '';
     const expected = path.startsWith('/internal/')
@@ -110,6 +142,18 @@ export function buildApp(deps: {
     if (err instanceof ConflictingEventError) {
       req.log.warn({ err: err.message }, 'conflicting inbound event');
       return reply.code(422).send({ error: { code: 'conflicting_event', message: err.message } });
+    }
+    if (err instanceof TagNotEligibleError) {
+      return reply.code(422).send({ error: { code: 'tag_not_eligible', message: err.message } });
+    }
+    if (err instanceof ConflictingIdempotencyKeyError) {
+      return reply.code(422).send({ error: { code: 'idempotency_key_conflict', message: err.message } });
+    }
+    if (err instanceof SessionNotActiveError) {
+      return reply.code(409).send({ error: { code: 'session_not_active', message: err.message } });
+    }
+    if (err instanceof ClaimRejectedError) {
+      return reply.code(409).send({ error: { code: err.code, message: err.message } });
     }
     if (err instanceof NotFoundError) {
       return reply.code(404).send({ error: { code: 'not_found', message: err.message } });
@@ -149,10 +193,11 @@ export function buildApp(deps: {
   app.post('/internal/stations/:stationId/connectivity', async (req, reply) => {
     const { stationId } = z.object({ stationId: StationIdSchema }).parse(req.params);
     const body = ConnectivityEventSchema.parse(req.body);
-    if (!(await service.recordConnectivity(stationId, body))) {
+    const result = await service.recordConnectivity(stationId, body);
+    if (!result) {
       return reply.code(404).send({ error: { code: 'not_found', message: 'Station not found' } });
     }
-    return { recorded: true };
+    return result;
   });
 
   app.post('/internal/ocpp/authorize', async (req) => {
@@ -176,6 +221,24 @@ export function buildApp(deps: {
   app.post('/internal/ocpp/events', { bodyLimit: 256 * 1024 }, async (req) => {
     const body = InboundEventEnvelopeSchema.parse(req.body);
     return { outcome: await inbound.process(body) };
+  });
+
+  // Gateway: fenced claim of a Queued command. The response carries the raw idTag of a remote start: never log it.
+  app.post('/internal/commands/:id/claim', async (req) => {
+    const { id } = z.object({ id: z.string().uuid() }).parse(req.params);
+    return commands.claim(id, ClaimCommandRequestSchema.parse(req.body));
+  });
+  app.get('/internal/stations/:stationId/commands', async (req) => {
+    const { stationId } = z.object({ stationId: StationIdSchema }).parse(req.params);
+    z.object({ state: z.literal('Queued') }).parse(req.query);
+    return { items: await commands.internalListQueuedForStation(stationId) };
+  });
+  app.post('/internal/commands/sweep', async () => commands.sweep());
+  app.get('/internal/commands/:id', async (req, reply) => {
+    const { id } = z.object({ id: z.string().uuid() }).parse(req.params);
+    const c = await commands.internalGet(id);
+    if (!c) return reply.code(404).send({ error: { code: 'not_found', message: 'Command not found' } });
+    return c;
   });
 
   // ----- Operator API -----
@@ -277,5 +340,38 @@ export function buildApp(deps: {
     return { items };
   });
 
+  // Remote commands (ADR 0008). The idempotency key is scoped per target so equal keys on different targets do not collide.
+  const idempotencyKey = z.string().min(1).max(200);
+  const keyHeader = (req: { headers: Record<string, unknown> }) =>
+    z.object({ 'idempotency-key': idempotencyKey }).parse(req.headers)['idempotency-key'];
+  app.post('/api/v1/stations/:stationId/commands/remote-start', async (req, reply) => {
+    const { stationId } = z.object({ stationId: StationIdSchema }).parse(req.params);
+    const key = keyHeader(req);
+    const body = RemoteStartRequestSchema.parse(req.body);
+    const { command, created } = await commands.createRemoteStart(stationId, `start:${stationId}:${key}`, body);
+    return reply.code(created ? 201 : 200).send(command);
+  });
+  app.post('/api/v1/sessions/:id/remote-stop', async (req, reply) => {
+    const { id } = idParam.parse(req.params);
+    const key = keyHeader(req);
+    const body = RemoteStopRequestSchema.parse(req.body ?? {});
+    const { command, created } = await commands.createRemoteStop(id, `stop:${id}:${key}`, body);
+    return reply.code(created ? 201 : 200).send(command);
+  });
+  app.get('/api/v1/commands/:id', async (req, reply) => {
+    const { id } = idParam.parse(req.params);
+    const c = await commands.getCommand(id);
+    if (!c) return reply.code(404).send(notFound('Command'));
+    return c;
+  });
+  app.get('/api/v1/commands', async (req) => {
+    const q = z.object({ stationId: StationIdSchema.optional(), state: CommandStateSchema.optional() }).parse(req.query);
+    return {
+      items: await commands.listCommands({
+        ...(q.stationId !== undefined && { stationId: q.stationId }),
+        ...(q.state !== undefined && { state: q.state }),
+      }),
+    };
+  });
   return app;
 }

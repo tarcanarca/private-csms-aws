@@ -65,6 +65,16 @@ export const ConnectivityEventSchema = z.object({
   at: z.string().datetime(),
 });
 export type ConnectivityEvent = z.infer<typeof ConnectivityEventSchema>;
+/**
+ * Control's answer to a connectivity report (ADR 0008 D2). `connectionEpoch` is set for a non-stale `connected`
+ * report; `superseded` is true when a newer connection already owns the station. Both are absent otherwise.
+ */
+export const ConnectivityResultSchema = z.object({
+  recorded: z.literal(true),
+  connectionEpoch: z.number().int().min(1).optional(),
+  superseded: z.literal(true).optional(),
+});
+export type ConnectivityResult = z.infer<typeof ConnectivityResultSchema>;
 
 // ---------- Gateway -> Control: authorization (POST /internal/ocpp/authorize) ----------
 
@@ -220,6 +230,8 @@ export const TransactionEventStartedRequestSchema = z.object({
   ...transactionEventFields,
   /** Raw token. Control hashes it immediately; it is never stored, logged, queued or returned. */
   idToken: z.object({ idToken: IdTagSchema, type: IdTokenTypeSchema }).optional(),
+  /** `transactionInfo.remoteStartId`: set when the transaction answers a RequestStartTransaction (ADR 0008 D5). */
+  remoteStartId: z.number().int().optional(),
 });
 export type TransactionEventStartedRequest = z.infer<typeof TransactionEventStartedRequestSchema>;
 
@@ -250,6 +262,137 @@ export const EvseMeterValuesEventSchema = z.object({
 });
 export type EvseMeterValuesEvent = z.infer<typeof EvseMeterValuesEventSchema>;
 
+// ---------- Outbound commands (ADR 0008) ----------
+export const CommandTypeSchema = z.enum(['RemoteStart', 'RemoteStop']);
+export type CommandType = z.infer<typeof CommandTypeSchema>;
+export const CommandStateSchema = z.enum([
+  'Queued', 'Dispatched', 'Acknowledged', 'Indeterminate', 'Completed', 'Rejected', 'Failed', 'Expired',
+]);
+export type CommandState = z.infer<typeof CommandStateSchema>;
+/** How one CALL ended, as observed by the gateway. */
+export const CommandOutcomeKindSchema = z.enum(['Accepted', 'Rejected', 'CallError', 'Timeout', 'ConnectionLost', 'InvalidResponse']);
+export type CommandOutcomeKind = z.infer<typeof CommandOutcomeKindSchema>;
+export const CommandAttemptOutcomeSchema = CommandOutcomeKindSchema.or(z.literal('Unknown'));
+export type CommandAttemptOutcome = z.infer<typeof CommandAttemptOutcomeSchema>;
+
+export const COMMAND_TTL_MIN_SECONDS = 30;
+export const COMMAND_TTL_MAX_SECONDS = 900;
+export const COMMAND_TTL_DEFAULT_SECONDS = 120;
+
+/** Operator: POST /api/v1/stations/:stationId/commands/remote-start. Header `Idempotency-Key` is required. */
+export const RemoteStartRequestSchema = z.object({
+  connectorId: z.number().int().min(1).optional(),
+  /** Raw tag. Checked against an active enrolled tag, kept only until the command is terminal (ADR 0008 D5a). */
+  idTag: IdTagSchema,
+  ttlSeconds: z.number().int().min(COMMAND_TTL_MIN_SECONDS).max(COMMAND_TTL_MAX_SECONDS).optional(),
+});
+export type RemoteStartRequest = z.infer<typeof RemoteStartRequestSchema>;
+/** Operator: POST /api/v1/sessions/:id/remote-stop. Header `Idempotency-Key` is required. */
+export const RemoteStopRequestSchema = z.object({
+  ttlSeconds: z.number().int().min(COMMAND_TTL_MIN_SECONDS).max(COMMAND_TTL_MAX_SECONDS).optional(),
+});
+export type RemoteStopRequest = z.infer<typeof RemoteStopRequestSchema>;
+
+export const CommandAttemptViewSchema = z.object({
+  id: z.string().uuid(),
+  connectionId: z.string().uuid(),
+  connectionEpoch: z.number().int(),
+  gatewayInstanceId: z.string(),
+  ocppMessageId: z.string(),
+  claimedAt: z.string(),
+  sentAt: z.string().nullable(),
+  outcome: CommandAttemptOutcomeSchema.nullable(),
+  respondedAt: z.string().nullable(),
+});
+export type CommandAttemptView = z.infer<typeof CommandAttemptViewSchema>;
+/** Operator view. Never contains the raw idTag. */
+export const CommandViewSchema = z.object({
+  id: z.string().uuid(),
+  stationId: StationIdSchema,
+  commandType: CommandTypeSchema,
+  state: CommandStateSchema,
+  connectorId: z.number().int().nullable(),
+  evseId: z.number().int().nullable(),
+  /** Target session of a RemoteStop, or the session that satisfied a RemoteStart. */
+  sessionId: z.string().uuid().nullable(),
+  matchedSessionId: z.string().uuid().nullable(),
+  idTagHint: z.string().nullable(),
+  expiresAt: z.string(),
+  dispatchedAt: z.string().nullable(),
+  createdAt: z.string(),
+  updatedAt: z.string(),
+  attempts: z.array(CommandAttemptViewSchema),
+});
+export type CommandView = z.infer<typeof CommandViewSchema>;
+export const CommandListViewSchema = z.object({ items: z.array(CommandViewSchema) });
+export type CommandListView = z.infer<typeof CommandListViewSchema>;
+
+/** Gateway -> Control: POST /internal/commands/:id/claim (ADR 0008 D2, section 3.3). */
+export const ClaimCommandRequestSchema = z.object({
+  stationId: StationIdSchema,
+  connectionId: z.string().uuid(),
+  connectionEpoch: z.number().int().min(1),
+  gatewayInstanceId: z.string().min(1).max(100),
+  /** OCPP unique id the gateway will put on the CALL. */
+  ocppMessageId: z.string().min(1).max(36),
+});
+export type ClaimCommandRequest = z.infer<typeof ClaimCommandRequestSchema>;
+/** Canonical command handed to the owning gateway. Carries the raw idTag; never log it. */
+export const ClaimedCommandSchema = z.object({
+  commandId: z.string().uuid(),
+  attemptId: z.string().uuid(),
+  stationId: StationIdSchema,
+  commandType: CommandTypeSchema,
+  connectorId: z.number().int().min(1).nullable(),
+  evseId: z.number().int().min(0).nullable(),
+  /** RemoteStop target: 1.6 integer transaction id as a string, or the 2.0.1 station transaction id. */
+  transactionId: z.string().nullable(),
+  /** RemoteStart only. */
+  idTag: IdTagSchema.nullable(),
+  /** 2.0.1 RequestStartTransaction `remoteStartId`. */
+  remoteStartId: z.number().int().nullable(),
+});
+export type ClaimedCommand = z.infer<typeof ClaimedCommandSchema>;
+/** Gateway -> Control 409 codes: `fenced` (stale epoch or connection), `not_claimable` (not Queued or expired). */
+export const ClaimRejectionCodeSchema = z.enum(['fenced', 'not_claimable']);
+export type ClaimRejectionCode = z.infer<typeof ClaimRejectionCodeSchema>;
+
+/** Coordinator/Gateway: GET /internal/commands/:id and GET /internal/stations/:id/commands?state=Queued. No raw idTag. */
+export const InternalCommandViewSchema = z.object({
+  id: z.string().uuid(),
+  stationId: StationIdSchema,
+  commandType: CommandTypeSchema,
+  state: CommandStateSchema,
+  expiresAt: z.string(),
+  createdAt: z.string(),
+});
+export type InternalCommandView = z.infer<typeof InternalCommandViewSchema>;
+export const InternalCommandListSchema = z.object({ items: z.array(InternalCommandViewSchema) });
+export type InternalCommandList = z.infer<typeof InternalCommandListSchema>;
+
+/** Coordinator -> Control: POST /internal/commands/sweep. Counts of rows moved by this call. */
+export const SweepResultSchema = z.object({
+  expired: z.number().int(),
+  indeterminate: z.number().int(),
+  failed: z.number().int(),
+});
+export type SweepResult = z.infer<typeof SweepResultSchema>;
+
+/** Payload of the `CommandOutcome` envelope. The envelope idempotency key is `commandId:attemptId`. */
+export const CommandOutcomeEventSchema = z.object({
+  commandId: z.string().uuid(),
+  attemptId: z.string().uuid(),
+  outcome: CommandOutcomeKindSchema,
+  /** CALLERROR code or validation message. Never contains an idTag. */
+  detail: z.string().max(500).optional(),
+  /** Gateway clock when the outcome was observed. */
+  observedAt: z.string().datetime(),
+});
+export type CommandOutcomeEvent = z.infer<typeof CommandOutcomeEventSchema>;
+export function commandOutcomeIdempotencyKey(commandId: string, attemptId: string): string {
+  return `${commandId}:${attemptId}`;
+}
+
 const envelopeBase = {
   schemaVersion: z.literal(1),
   /** `<ocppVersion>:<stationId>:<connectionId>:<ocppMessageId>:<eventType>`; unique per inbound message. */
@@ -268,6 +411,8 @@ export const InboundEventEnvelopeSchema = z.discriminatedUnion('eventType', [
   z.object({ ...envelopeBase, eventType: z.literal('TransactionEvent'), payload: TransactionEventUpdateSchema }),
   z.object({ ...envelopeBase, eventType: z.literal('EvseStatusNotification'), payload: EvseStatusNotificationEventSchema }),
   z.object({ ...envelopeBase, eventType: z.literal('EvseMeterValues'), payload: EvseMeterValuesEventSchema }),
+  /** Outbound command outcome (ADR 0008). `idempotencyKey` is `commandOutcomeIdempotencyKey`, not `inboundIdempotencyKey`. */
+  z.object({ ...envelopeBase, eventType: z.literal('CommandOutcome'), payload: CommandOutcomeEventSchema }),
 ]);
 export type InboundEventEnvelope = z.infer<typeof InboundEventEnvelopeSchema>;
 export type InboundEventType = InboundEventEnvelope['eventType'];

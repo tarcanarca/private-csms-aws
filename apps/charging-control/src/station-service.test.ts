@@ -62,10 +62,10 @@ class FakeStationRepository implements StationRepository {
   }
   async recordConnectivity(id: string, event: ConnectivityEvent) {
     const s = this.stations.get(id);
-    if (!s) return false;
+    if (!s) return null;
     this.connectivity.push([id, event]);
     s.lastSeenAt = event.at;
-    return true;
+    return { recorded: true as const };
   }
 }
 
@@ -134,9 +134,9 @@ describe('StationService (in-memory repository)', () => {
     expect((await service.getStation('CP1'))?.online).toBe(false);
   });
 
-  it('reports false for connectivity of an unknown station', async () => {
+  it('reports null for connectivity of an unknown station', async () => {
     const { service } = await setup();
-    expect(await service.recordConnectivity('NOPE', { event: 'connected', connectionId: CONN, at: NOW.toISOString() })).toBe(false);
+    expect(await service.recordConnectivity('NOPE', { event: 'connected', connectionId: CONN, at: NOW.toISOString() })).toBeNull();
   });
 
   it('surfaces a duplicate station as StationAlreadyExistsError', async () => {

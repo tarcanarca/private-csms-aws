@@ -1,0 +1,442 @@
+import type { CommandAttemptOutcome, CommandState, CommandType } from '@csms/contracts';
+import {
+  applyClaim,
+  applyExpiry,
+  applyMatchWindowElapsed,
+  applyObservation,
+  applyOutcome,
+  applyStaleDispatch,
+  isTerminal,
+  matchesRemoteStart,
+  matchesRemoteStopCompletion,
+  NO_CHANGE,
+  type ClaimInput,
+  type ClaimResult,
+  type CommandRepository,
+  type CommandTx,
+  type NewCommand,
+  type OutcomeInput,
+  type OutcomeResult,
+  type StartObservation,
+  type StopObservation,
+  type StoredAttempt,
+  type StoredCommand,
+  type SweepContext,
+} from '@csms/domain-commands';
+import type { CommandObservations } from '@csms/domain-sessions';
+import { withTransaction, type Pool, type Queryable } from './db.js';
+
+interface CommandRow {
+  id: string;
+  request_idempotency_key: string;
+  station_id: string;
+  command_type: CommandType;
+  connector_id: number | null;
+  evse_id: number | null;
+  session_id: string | null;
+  remote_start_id: number | null;
+  id_tag_hash: string | null;
+  id_tag_hint: string | null;
+  dispatch_payload: Record<string, unknown>;
+  state: CommandState;
+  expires_at: Date;
+  dispatched_at: Date | null;
+  matched_session_id: string | null;
+  row_version: number;
+  created_at: Date;
+  updated_at: Date;
+}
+
+interface AttemptRow {
+  id: string;
+  command_id: string;
+  connection_id: string;
+  connection_epoch: string; // bigint arrives as text
+  gateway_instance_id: string;
+  ocpp_message_id: string;
+  claimed_at: Date;
+  sent_at: Date | null;
+  outcome: CommandAttemptOutcome | null;
+  response_payload: Record<string, unknown> | null;
+  responded_at: Date | null;
+}
+
+const COMMAND_COLUMNS = `id, request_idempotency_key, station_id, command_type, connector_id, evse_id, session_id,
+  remote_start_id, id_tag_hash, id_tag_hint, dispatch_payload, state, expires_at, dispatched_at, matched_session_id, row_version,
+  created_at, updated_at`;
+const ATTEMPT_COLUMNS = `id, command_id, connection_id, connection_epoch, gateway_instance_id, ocpp_message_id,
+  claimed_at, sent_at, outcome, response_payload, responded_at`;
+
+/** The states in which an observation can still complete a command. Derived from the domain transition. */
+const OBSERVABLE_STATES: CommandState[] = (['Queued', 'Dispatched', 'Acknowledged', 'Indeterminate'] as const).filter(
+  (s) => applyObservation(s) !== NO_CHANGE,
+);
+const TERMINAL_LIST: CommandState[] = (
+  ['Queued', 'Dispatched', 'Acknowledged', 'Indeterminate', 'Completed', 'Rejected', 'Failed', 'Expired'] as const
+).filter(isTerminal);
+
+/** Dispatch payload after a state change: emptied when `$state` is terminal, so the raw idTag does not outlive the command. */
+const SCRUB_IF_TERMINAL = (stateExpr: string): string =>
+  `dispatch_payload = CASE WHEN ${stateExpr} = ANY('{${TERMINAL_LIST.join(',')}}'::text[]) THEN '{}'::jsonb ELSE dispatch_payload END`;
+
+function toCommand(r: CommandRow): StoredCommand {
+  return {
+    id: r.id,
+    requestIdempotencyKey: r.request_idempotency_key,
+    stationId: r.station_id,
+    commandType: r.command_type,
+    connectorId: r.connector_id,
+    evseId: r.evse_id,
+    sessionId: r.session_id,
+    remoteStartId: r.remote_start_id,
+    idTagHash: r.id_tag_hash,
+    idTagHint: r.id_tag_hint,
+    state: r.state,
+    expiresAt: r.expires_at.toISOString(),
+    dispatchedAt: r.dispatched_at?.toISOString() ?? null,
+    matchedSessionId: r.matched_session_id,
+    rowVersion: r.row_version,
+    createdAt: r.created_at.toISOString(),
+    updatedAt: r.updated_at.toISOString(),
+  };
+}
+
+function toAttempt(r: AttemptRow): StoredAttempt {
+  return {
+    id: r.id,
+    commandId: r.command_id,
+    connectionId: r.connection_id,
+    connectionEpoch: Number(r.connection_epoch),
+    gatewayInstanceId: r.gateway_instance_id,
+    ocppMessageId: r.ocpp_message_id,
+    claimedAt: r.claimed_at.toISOString(),
+    sentAt: r.sent_at?.toISOString() ?? null,
+    outcome: r.outcome,
+    responsePayload: r.response_payload,
+    respondedAt: r.responded_at?.toISOString() ?? null,
+  };
+}
+
+const MAX_VERSION_RETRIES = 5;
+
+export function commandTx(q: Queryable): CommandTx {
+  async function selectCommand(id: string): Promise<StoredCommand | null> {
+    const { rows } = await q.query<CommandRow>(`SELECT ${COMMAND_COLUMNS} FROM operation.remote_command WHERE id = $1`, [id]);
+    return rows[0] ? toCommand(rows[0]) : null;
+  }
+
+  async function selectByKey(key: string): Promise<StoredCommand | null> {
+    const { rows } = await q.query<CommandRow>(
+      `SELECT ${COMMAND_COLUMNS} FROM operation.remote_command WHERE request_idempotency_key = $1`,
+      [key],
+    );
+    return rows[0] ? toCommand(rows[0]) : null;
+  }
+
+  /** Conditional sweep UPDATE: moves rows from one state to another, idempotent, scrubs the payload when terminal. */
+  async function sweep(from: CommandState, to: CommandState, where: string, params: unknown[]): Promise<number> {
+    const { rowCount } = await q.query(
+      `UPDATE operation.remote_command SET state = $1, row_version = row_version + 1, updated_at = now(),
+         ${SCRUB_IF_TERMINAL('$1')}
+       WHERE state = $2 AND ${where}`,
+      [to, from, ...params],
+    );
+    return rowCount ?? 0;
+  }
+
+  /** Optimistic state change used by outcomes. Returns the updated command or null on version mismatch. */
+  async function updateState(id: string, to: CommandState, expectedVersion: number, now: string): Promise<StoredCommand | null> {
+    const { rows } = await q.query<CommandRow>(
+      `UPDATE operation.remote_command SET state = $2, row_version = row_version + 1, updated_at = $4::timestamptz,
+         ${SCRUB_IF_TERMINAL('$2')}
+       WHERE id = $1 AND row_version = $3 RETURNING ${COMMAND_COLUMNS}`,
+      [id, to, expectedVersion, now],
+    );
+    return rows[0] ? toCommand(rows[0]) : null;
+  }
+
+  /** Completes one command via a conditional UPDATE (state still observable). */
+  async function complete(id: string, matchedSessionId: string | null, now: string): Promise<boolean> {
+    const { rowCount } = await q.query(
+      `UPDATE operation.remote_command SET state = 'Completed', matched_session_id = COALESCE($2::uuid, matched_session_id),
+         row_version = row_version + 1, updated_at = $3::timestamptz, dispatch_payload = '{}'::jsonb
+       WHERE id = $1 AND state = ANY($4::text[])`,
+      [id, matchedSessionId, now, OBSERVABLE_STATES],
+    );
+    return (rowCount ?? 0) > 0;
+  }
+
+  return {
+    async insertCommand(command: NewCommand, now: string) {
+      const { rows } = await q.query<CommandRow>(
+        `INSERT INTO operation.remote_command
+           (request_idempotency_key, station_id, command_type, connector_id, evse_id, session_id, remote_start_id,
+            id_tag_hash, id_tag_hint, dispatch_payload, expires_at, created_at, updated_at)
+         VALUES ($1, $2, $3, $4, $5, $6,
+                 COALESCE($7::integer, CASE WHEN $3 = 'RemoteStart' THEN nextval('operation.remote_start_id_seq')::integer END),
+                 $8, $9, $10, $11, $12::timestamptz, $12::timestamptz)
+         ON CONFLICT (request_idempotency_key) DO NOTHING
+         RETURNING ${COMMAND_COLUMNS}`,
+        [
+          command.requestIdempotencyKey,
+          command.stationId,
+          command.commandType,
+          command.connectorId,
+          command.evseId,
+          command.sessionId,
+          command.remoteStartId,
+          command.idTagHash,
+          command.idTagHint,
+          JSON.stringify(command.dispatchPayload),
+          command.expiresAt,
+          now,
+        ],
+      );
+      if (rows[0]) {
+        const stored = toCommand(rows[0]);
+        // Same transaction as the row. The payload carries no idTag (ADR 0008 D5a).
+        await q.query(
+          `INSERT INTO messaging.outbox_event (aggregate_type, aggregate_id, event_type, payload)
+           VALUES ('Command', $1, 'CommandRequested', $2)`,
+          [
+            stored.id,
+            JSON.stringify({
+              commandId: stored.id,
+              stationId: stored.stationId,
+              commandType: stored.commandType,
+              createdAt: stored.createdAt,
+            }),
+          ],
+        );
+        return { command: stored, created: true };
+      }
+      const existing = await selectByKey(command.requestIdempotencyKey);
+      if (!existing) throw new Error('Command vanished after idempotent insert conflict');
+      return { command: existing, created: false };
+    },
+
+    findById: selectCommand,
+
+    findByIdempotencyKey: selectByKey,
+
+    async list(filter, limit) {
+      const { rows } = await q.query<CommandRow>(
+        `SELECT ${COMMAND_COLUMNS} FROM operation.remote_command
+         WHERE ($1::text IS NULL OR station_id = $1) AND ($2::text IS NULL OR state = $2)
+         ORDER BY created_at DESC, id DESC LIMIT $3`,
+        [filter.stationId ?? null, filter.state ?? null, limit],
+      );
+      return rows.map(toCommand);
+    },
+
+    async listQueuedForStation(stationId, now) {
+      const { rows } = await q.query<CommandRow>(
+        `SELECT ${COMMAND_COLUMNS} FROM operation.remote_command
+         WHERE station_id = $1 AND state = 'Queued' AND expires_at > $2::timestamptz ORDER BY created_at, id`,
+        [stationId, now],
+      );
+      return rows.map(toCommand);
+    },
+
+    async attemptsOf(commandId) {
+      const { rows } = await q.query<AttemptRow>(
+        `SELECT ${ATTEMPT_COLUMNS} FROM operation.command_attempt WHERE command_id = $1 ORDER BY claimed_at, id`,
+        [commandId],
+      );
+      return rows.map(toAttempt);
+    },
+
+    async claim(commandId: string, input: ClaimInput, now: string): Promise<ClaimResult> {
+      const target = await q.query<{ station_id: string }>(
+        'SELECT station_id FROM operation.remote_command WHERE id = $1',
+        [commandId],
+      );
+      if (!target.rows[0]) return { kind: 'not_claimable' };
+      // Shared lock: an epoch bump (UPDATE) waits for this transaction and the reverse. lockStation() is not used.
+      const station = await q.query<{ connection_epoch: string; connected_connection_id: string | null }>(
+        'SELECT connection_epoch, connected_connection_id FROM station.station WHERE station_id = $1 FOR SHARE',
+        [target.rows[0].station_id],
+      );
+      const s = station.rows[0];
+      if (!s || Number(s.connection_epoch) !== input.connectionEpoch || s.connected_connection_id !== input.connectionId) {
+        return { kind: 'fenced' };
+      }
+      const { rows } = await q.query<CommandRow>(
+        `UPDATE operation.remote_command SET state = $4, dispatched_at = $2::timestamptz, row_version = row_version + 1,
+           updated_at = $2::timestamptz
+         WHERE id = $1 AND state = $3 AND expires_at > $2::timestamptz
+         RETURNING ${COMMAND_COLUMNS}`,
+        [commandId, now, 'Queued', applyClaim('Queued')],
+      );
+      if (!rows[0]) return { kind: 'not_claimable' };
+      const attempt = await q.query<{ id: string }>(
+        `INSERT INTO operation.command_attempt
+           (command_id, connection_id, connection_epoch, gateway_instance_id, ocpp_message_id, claimed_at)
+         VALUES ($1, $2, $3, $4, $5, $6::timestamptz) RETURNING id`,
+        [commandId, input.connectionId, input.connectionEpoch, input.gatewayInstanceId, input.ocppMessageId, now],
+      );
+      return {
+        kind: 'claimed',
+        command: toCommand(rows[0]),
+        attemptId: attempt.rows[0]!.id,
+        dispatchPayload: rows[0].dispatch_payload,
+      };
+    },
+
+    async applyOutcome(input: OutcomeInput): Promise<OutcomeResult> {
+      const none: OutcomeResult = { command: null, previousState: null, stateChanged: false, attemptUpdated: false };
+      const existing = await q.query<{ outcome: string | null }>(
+        'SELECT outcome FROM operation.command_attempt WHERE id = $1 AND command_id = $2',
+        [input.attemptId, input.commandId],
+      );
+      if (!existing.rows[0]) return none;
+      const recorded = await q.query(
+        `UPDATE operation.command_attempt SET outcome = $3, response_payload = $4::jsonb, responded_at = $5::timestamptz
+         WHERE id = $1 AND command_id = $2 AND outcome IS NULL`,
+        [
+          input.attemptId,
+          input.commandId,
+          input.outcome,
+          input.responsePayload === null ? null : JSON.stringify(input.responsePayload),
+          input.respondedAt,
+        ],
+      );
+      const attemptUpdated = (recorded.rowCount ?? 0) > 0;
+      for (let i = 0; i < MAX_VERSION_RETRIES; i++) {
+        const current = await selectCommand(input.commandId);
+        if (!current) return none;
+        if (!attemptUpdated) return { command: current, previousState: current.state, stateChanged: false, attemptUpdated };
+        const next = applyOutcome(current.state, input.outcome);
+        if (next === NO_CHANGE) {
+          return { command: current, previousState: current.state, stateChanged: false, attemptUpdated };
+        }
+        const updated = await updateState(current.id, next, current.rowVersion, input.respondedAt);
+        if (updated) return { command: updated, previousState: current.state, stateChanged: true, attemptUpdated };
+      }
+      throw new Error(`Command ${input.commandId} changed concurrently too often (row_version)`);
+    },
+
+    async setState(commandId, to, expectedRowVersion, now) {
+      return (await updateState(commandId, to, expectedRowVersion, now)) !== null;
+    },
+
+    async markSent(attemptId, sentAt) {
+      try {
+        const { rowCount } = await q.query(
+          'UPDATE operation.command_attempt SET sent_at = $2::timestamptz WHERE id = $1 AND sent_at IS NULL',
+          [attemptId, sentAt],
+        );
+        return (rowCount ?? 0) > 0;
+      } catch (err) {
+        // command_attempt_one_sent: another attempt of this command was already sent.
+        if ((err as { code?: string }).code === '23505') return false;
+        throw err;
+      }
+    },
+
+    expireQueued(ctx: SweepContext) {
+      return sweep('Queued', applyExpiry('Queued') as CommandState, 'expires_at <= $3::timestamptz', [ctx.now]);
+    },
+
+    markStaleDispatched(ctx: SweepContext) {
+      return sweep(
+        'Dispatched',
+        applyStaleDispatch('Dispatched') as CommandState,
+        "dispatched_at <= $3::timestamptz - $4::double precision * interval '1 millisecond'",
+        [ctx.now, ctx.staleDispatchThresholdMs],
+      );
+    },
+
+    failUnmatchedAcknowledged(ctx: SweepContext) {
+      return sweep(
+        'Acknowledged',
+        applyMatchWindowElapsed('Acknowledged') as CommandState,
+        "dispatched_at + $4::double precision * interval '1 millisecond' < $3::timestamptz",
+        [ctx.now, ctx.matchWindowMs],
+      );
+    },
+
+    /**
+     * SQL prefilter by station, type and observable states; the final decision is the domain predicate.
+     * One observation completes at most one command (the oldest match): one session satisfies one start.
+     */
+    async matchStartObservation(obs: StartObservation, matchWindowMs: number, now: string) {
+      const { rows } = await q.query<CommandRow>(
+        `SELECT ${COMMAND_COLUMNS} FROM operation.remote_command
+         WHERE station_id = $1 AND command_type = 'RemoteStart' AND state = ANY($2::text[])
+           AND dispatched_at IS NOT NULL AND id_tag_hash IS NOT NULL
+         ORDER BY dispatched_at, id`,
+        [obs.stationId, OBSERVABLE_STATES],
+      );
+      for (const row of rows) {
+        const c = toCommand(row);
+        const matches = matchesRemoteStart({
+          protocol: obs.protocol,
+          command: { idTagHash: c.idTagHash!, connectorId: c.connectorId, evseId: c.evseId, remoteStartId: c.remoteStartId },
+          observation: {
+            idTagHash: obs.idTagHash,
+            connectorId: obs.connectorId,
+            evseId: obs.evseId,
+            remoteStartId: obs.remoteStartId,
+            observedAt: obs.observedAt,
+          },
+          dispatchedAt: c.dispatchedAt!,
+          matchWindowMs,
+        });
+        if (matches && applyObservation(c.state) !== NO_CHANGE && (await complete(c.id, obs.sessionId, now))) {
+          return [c.id];
+        }
+      }
+      return [];
+    },
+
+    async matchStopObservation(obs: StopObservation, now: string) {
+      const { rows } = await q.query<CommandRow>(
+        `SELECT ${COMMAND_COLUMNS} FROM operation.remote_command
+         WHERE station_id = $1 AND command_type = 'RemoteStop' AND session_id = $2 AND state = ANY($3::text[])
+         ORDER BY created_at, id`,
+        [obs.stationId, obs.endedSessionId, OBSERVABLE_STATES],
+      );
+      const done: string[] = [];
+      for (const row of rows) {
+        if (row.session_id && matchesRemoteStopCompletion(row.session_id, obs.endedSessionId) && (await complete(row.id, null, now))) {
+          done.push(row.id);
+        }
+      }
+      return done;
+    },
+
+    async scrubPayload(commandId) {
+      const { rowCount } = await q.query(
+        `UPDATE operation.remote_command SET dispatch_payload = '{}'::jsonb
+         WHERE id = $1 AND state = ANY($2::text[]) AND dispatch_payload <> '{}'::jsonb`,
+        [commandId, TERMINAL_LIST],
+      );
+      return (rowCount ?? 0) > 0;
+    },
+  };
+}
+
+/**
+ * Command matching on the caller's own connection, so a session change and the command it completes commit or
+ * roll back together (ADR 0008 D5). Used by the session repositories.
+ */
+export function commandObservations(q: Queryable): CommandObservations {
+  const tx = commandTx(q);
+  return {
+    async observeSessionStarted(o, matchWindowMs, now) {
+      await tx.matchStartObservation(o, matchWindowMs, now);
+    },
+    async observeSessionEnded(o, now) {
+      await tx.matchStopObservation({ stationId: o.stationId, endedSessionId: o.sessionId }, now);
+    },
+  };
+}
+
+/** PostgreSQL implementation of the command port. */
+export class PgCommandRepository implements CommandRepository {
+  constructor(private readonly pool: Pool) {}
+  withTransaction<T>(work: (tx: CommandTx) => Promise<T>): Promise<T> {
+    return withTransaction(this.pool, (q) => work(commandTx(q)));
+  }
+}

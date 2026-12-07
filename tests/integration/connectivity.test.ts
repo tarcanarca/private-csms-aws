@@ -83,11 +83,16 @@ describe('Persisted connectivity (ADR 0001 A2)', () => {
     const B = randomUUID();
     const t = (s: number) => new Date(Date.UTC(2026, 11, 2, 10, 0, s)).toISOString();
 
-    expect((await report(stationId, { event: 'connected', connectionId: A, at: t(10) })).status).toBe(200);
-    expect((await report(stationId, { event: 'connected', connectionId: B, at: t(20) })).status).toBe(200);
+    const first = await report(stationId, { event: 'connected', connectionId: A, at: t(10) });
+    expect(first.status).toBe(200);
+    expect(await first.json()).toEqual({ recorded: true, connectionEpoch: 1 });
+    const second = await report(stationId, { event: 'connected', connectionId: B, at: t(20) });
+    expect(second.status).toBe(200);
+    expect(await second.json()).toEqual({ recorded: true, connectionEpoch: 2 });
     await report(stationId, { event: 'disconnected', connectionId: A, at: t(30) });
     expect((await state(stationId)).conn).toBe(B);
-    await report(stationId, { event: 'connected', connectionId: A, at: t(5) }); // arrives late
+    const late = await report(stationId, { event: 'connected', connectionId: A, at: t(5) }); // arrives late
+    expect(await late.json()).toEqual({ recorded: true, superseded: true });
     expect((await state(stationId)).conn).toBe(B);
     await report(stationId, { event: 'heartbeat', connectionId: B, at: t(1) }); // older than last seen
     expect((await state(stationId)).seen?.toISOString()).toBe(t(30));

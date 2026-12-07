@@ -11,6 +11,7 @@ import {
   type InboundTx,
   type TransactionEventData,
 } from '@csms/domain-sessions';
+import { DEFAULT_OBSERVATION, type ObservationOptions } from './session-service.js';
 import { ingestTransactionEvent, transactionEventHash } from './transaction-event-service.js';
 
 /**
@@ -23,6 +24,7 @@ export class InboundEventService {
   constructor(
     private readonly repo: InboundEventRepository,
     private readonly log: Pick<Logger, 'warn' | 'info'> = { warn: () => undefined, info: () => undefined },
+    private readonly observation: ObservationOptions = DEFAULT_OBSERVATION,
   ) {}
 
   process(e: InboundEventEnvelope): Promise<InboundEventOutcome> {
@@ -82,7 +84,7 @@ export class InboundEventService {
         const data = Object.fromEntries(Object.entries(rest).filter(([, v]) => v !== undefined)) as unknown as TransactionEventData;
         const r = await ingestTransactionEvent(
           tx,
-          { stationId: e.stationId, transactionId, data, payloadHash: transactionEventHash(data), receivedAt: e.receivedAt },
+          { stationId: e.stationId, transactionId, data, payloadHash: transactionEventHash(data), receivedAt: e.receivedAt, observation: this.observation },
           this.log,
         );
         return r.outcome;
@@ -97,6 +99,19 @@ export class InboundEventService {
       case 'EvseMeterValues':
         // Standalone 2.0.1 MeterValues carry no transaction id; not stored, as for 1.6 (ADR 0007 T11).
         return 'no_transaction';
+      case 'CommandOutcome': {
+        // Runs under the inbox dedup of `process`. An unknown command or attempt is not retried: the row cannot appear later.
+        const p = e.payload;
+        const r = await tx.applyCommandOutcome({
+          commandId: p.commandId,
+          attemptId: p.attemptId,
+          outcome: p.outcome,
+          responsePayload: p.detail === undefined ? null : { detail: p.detail },
+          respondedAt: p.observedAt,
+        });
+        if (!r.found) return 'no_transaction';
+        return r.attemptUpdated ? 'applied' : 'duplicate';
+      }
     }
   }
 
@@ -129,6 +144,8 @@ export class InboundEventService {
       }
       if (decision === 'duplicate') return 'duplicate';
       await tx.appendOutbox(sessionEndedEvent(session, stop));
+      // Same transaction: a remote stop completes together with the session end (ADR 0008 D5).
+      await tx.observeSessionEnded({ stationId: e.stationId, sessionId: session.id }, this.observation.clock().toISOString());
       return 'applied';
     }
     throw new Error(`Transaction ${p.transactionId} changed concurrently twice`);

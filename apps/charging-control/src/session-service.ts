@@ -1,13 +1,23 @@
 import type { StartTransactionDecision, StartTransactionRequest } from '@csms/contracts';
 import { planSessionStart, sessionStartedEvent, type SessionRepository } from '@csms/domain-sessions';
 import type { Logger } from '@csms/observability';
+import { DEFAULT_COMMAND_TIMINGS } from '@csms/domain-commands';
 import type { AccessService } from './access-service.js';
+
+/** How a new session is offered to remote commands (ADR 0008). */
+export interface ObservationOptions {
+  matchWindowMs: number;
+  clock: () => Date;
+}
+export const DEFAULT_OBSERVATION: ObservationOptions = { matchWindowMs: DEFAULT_COMMAND_TIMINGS.matchWindowMs, clock: () => new Date() };
+
 
 export class SessionService {
   constructor(
     private readonly repo: SessionRepository,
     private readonly access: AccessService,
     private readonly log: Pick<Logger, 'warn' | 'info'> = { warn: () => undefined, info: () => undefined },
+    private readonly observation: ObservationOptions = DEFAULT_OBSERVATION,
   ) {}
 
   /**
@@ -24,6 +34,22 @@ export class SessionService {
       const created = await tx.insertSessionIfAbsent(planned);
       if (created) {
         await tx.appendOutbox(sessionStartedEvent(created));
+        // Same transaction: a remote start completes together with the session it caused (ADR 0008 D5).
+        const now = this.observation.clock().toISOString();
+        await tx.observeSessionStarted(
+          {
+            stationId: created.stationId,
+            protocol: '1.6',
+            sessionId: created.id,
+            idTagHash: created.idTagHash,
+            connectorId: created.connectorId,
+            evseId: null,
+            remoteStartId: null,
+            observedAt: now,
+          },
+          this.observation.matchWindowMs,
+          now,
+        );
         return created;
       }
       // The conflicting insert waited for the other transaction; its row is visible to this new statement.

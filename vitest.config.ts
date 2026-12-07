@@ -6,6 +6,7 @@ const src = (p: string) => fileURLToPath(new URL(p, import.meta.url));
 const alias = {
   '@csms/contracts': src('./packages/contracts/src/index.ts'),
   '@csms/domain-access': src('./packages/domain/access/src/index.ts'),
+  '@csms/domain-commands': src('./packages/domain/commands/src/index.ts'),
   '@csms/domain-sessions': src('./packages/domain/sessions/src/index.ts'),
   '@csms/domain-stations': src('./packages/domain/stations/src/index.ts'),
   '@csms/messaging': src('./packages/messaging/src/index.ts'),

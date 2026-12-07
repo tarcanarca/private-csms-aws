@@ -1,4 +1,4 @@
-import type { BootDecision, BootRequest, ConnectivityEvent, RegistrationStatus } from '@csms/contracts';
+import type { BootDecision, BootRequest, ConnectivityEvent, ConnectivityResult, RegistrationStatus } from '@csms/contracts';
 import {
   StationAlreadyExistsError,
   type KnownStation,
@@ -186,37 +186,51 @@ export async function upsertStation(
 }
 
 /**
- * Apply one connectivity report with a single atomic UPDATE (no row lock needed).
+ * Apply one connectivity report with a single atomic UPDATE (no separate lock statement).
  * - last_seen_at only moves forward (GREATEST), so late or reordered reports cannot rewind it.
- * - 'connected' replaces the connection unless a newer connect/disconnect was already applied.
+ * - 'connected' replaces the connection unless a newer connect/disconnect was already applied. When it does,
+ *   connection_epoch is incremented in the same UPDATE (ADR 0008 fencing); otherwise the report is `superseded`.
  * - 'disconnected' clears the connection only when it is the one that disconnected, so a stale
  *   disconnect arriving after a reconnect (possibly via another replica) changes nothing.
+ * Returns null when the station does not exist.
+ * The row lock taken by the UPDATE conflicts with the FOR SHARE lock of a command claim, so a bump and a claim
+ * serialize.
  */
 export async function applyConnectivity(
   q: Queryable,
   stationId: string,
   event: ConnectivityEvent,
-): Promise<boolean> {
-  const { rowCount } = await q.query(
-    `UPDATE station.station SET
-       last_seen_at = GREATEST(COALESCE(last_seen_at, $2::timestamptz), $2::timestamptz),
+): Promise<ConnectivityResult | null> {
+  const { rows } = await q.query<{ connection_epoch: string; old_epoch: string }>(
+    `UPDATE station.station s SET
+       last_seen_at = GREATEST(COALESCE(s.last_seen_at, $2::timestamptz), $2::timestamptz),
        connected_connection_id = CASE
-         WHEN $3 = 'connected' AND (connectivity_changed_at IS NULL OR connectivity_changed_at <= $2::timestamptz)
+         WHEN $3 = 'connected' AND (s.connectivity_changed_at IS NULL OR s.connectivity_changed_at <= $2::timestamptz)
            THEN $4::uuid
-         WHEN $3 = 'disconnected' AND connected_connection_id = $4::uuid THEN NULL
-         ELSE connected_connection_id END,
+         WHEN $3 = 'disconnected' AND s.connected_connection_id = $4::uuid THEN NULL
+         ELSE s.connected_connection_id END,
+       connection_epoch = CASE
+         WHEN $3 = 'connected' AND (s.connectivity_changed_at IS NULL OR s.connectivity_changed_at <= $2::timestamptz)
+           THEN s.connection_epoch + 1
+         ELSE s.connection_epoch END,
        connectivity_changed_at = CASE
-         WHEN $3 = 'connected' AND (connectivity_changed_at IS NULL OR connectivity_changed_at <= $2::timestamptz)
+         WHEN $3 = 'connected' AND (s.connectivity_changed_at IS NULL OR s.connectivity_changed_at <= $2::timestamptz)
            THEN $2::timestamptz
-         WHEN $3 = 'disconnected' AND connected_connection_id = $4::uuid THEN $2::timestamptz
-         ELSE connectivity_changed_at END,
+         WHEN $3 = 'disconnected' AND s.connected_connection_id = $4::uuid THEN $2::timestamptz
+         ELSE s.connectivity_changed_at END,
        updated_at = now()
-     WHERE station_id = $1`,
+     FROM (SELECT station_id, connection_epoch AS old_epoch FROM station.station WHERE station_id = $1 FOR UPDATE) o
+     WHERE s.station_id = o.station_id
+     RETURNING s.connection_epoch, o.old_epoch`,
     [stationId, event.at, event.event, event.connectionId],
   );
-  return (rowCount ?? 0) > 0;
+  const r = rows[0];
+  if (!r) return null;
+  if (event.event !== 'connected') return { recorded: true };
+  return Number(r.connection_epoch) > Number(r.old_epoch)
+    ? { recorded: true, connectionEpoch: Number(r.connection_epoch) }
+    : { recorded: true, superseded: true };
 }
-
 /** PostgreSQL implementation of the station port. */
 export class PgStationRepository implements StationRepository {
   constructor(private readonly pool: Pool) {}
@@ -242,7 +256,7 @@ export class PgStationRepository implements StationRepository {
   listStations(limit: number, after?: string): Promise<StationRecord[]> {
     return listStations(this.pool, limit, after);
   }
-  recordConnectivity(stationId: string, event: ConnectivityEvent): Promise<boolean> {
+  recordConnectivity(stationId: string, event: ConnectivityEvent): Promise<ConnectivityResult | null> {
     return applyConnectivity(this.pool, stationId, event);
   }
 }

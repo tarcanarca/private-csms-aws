@@ -2,6 +2,7 @@ import type {
   BootDecision,
   BootRequest,
   ConnectivityEvent,
+  ConnectivityResult,
   CreateStationRequest,
   StationView,
 } from '@csms/contracts';
@@ -46,8 +47,8 @@ export class StationService {
     });
   }
 
-  /** Best-effort bookkeeping reported by gateways. Returns false for an unknown station. */
-  recordConnectivity(stationId: string, event: ConnectivityEvent): Promise<boolean> {
+  /** Best-effort bookkeeping reported by gateways. Returns null for an unknown station. */
+  recordConnectivity(stationId: string, event: ConnectivityEvent): Promise<ConnectivityResult | null> {
     return this.repo.recordConnectivity(stationId, event);
   }
 
