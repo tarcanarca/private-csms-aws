@@ -43,6 +43,17 @@ Proves the Phase 4 gate of ADR 0008 ("the correct owner receives the job, a stal
 
 Parity exceptions (rule E1): gateway CALL response timeout 500 ms on the "short" gateway and lease renew 100 ms (production 30 s each); the Processor long-polls for 1 s (see `startProcessor`). Negative assertions ("nothing was sent") listen for 300 ms. One case is marked `it.fails` (2.0.1: an unrelated `remoteStartId` must not complete a command) because the 2.0.1 adapter drops `transactionInfo.remoteStartId`; change it to `it` when that is fixed.
 
+### Phase 4 Coordinator (`tests/integration/phase4-coordinator.test.ts`)
+Proves the Command Reconciliation Coordinator (ADR 0008) on OCPP 1.6 and 2.0.1 with the real classes. `startCoordinator()` in `tests/support/stack.ts` wires `OutboxPublisher`, the job consumer with `createJobHandler`, and `SweepRunner` in-process like the app's `main.ts`: its own pool that logs in as `csms_coordinator` (`coordinatorLoginUrl()` in `tests/support/db.ts` runs `ALTER ROLE ... LOGIN PASSWORD` as the admin user under an advisory lock, because the role is cluster-wide and test files run in parallel), Control over HTTP, the command-work test queue, and Redis with the per-test key prefix (the gateway under test uses the same prefix). It records every received job in `jobs`. `startControl()` takes `commandTimings` to shorten the stale-dispatch threshold.
+| Test | What it proves |
+|---|---|
+| Role isolation | The pool is `csms_coordinator`: it reads the outbox and is denied other tables and DELETE. The other tests prove the publisher works with that role |
+| Happy path | The outbox row is published (`published_at` set, payload without the idTag); one SQS message with `commandId`, `stationId`, `commandType`, `createdAt`; the job wakes the lease owner; one CALL; `Acknowledged`; the job is retried until the command left `Queued`, then deleted, and no further receive happens |
+| Duplicate publication | Two extra copies of the job plus a republished outbox row (`published_at` reset to NULL, the crash window) give one `command_attempt` and one CALL |
+| Offline then reconnect | No lease: the job is acked and deleted, the command stays `Queued`; the reconnect re-query delivers it once without a wakeup |
+| Past TTL | After `expires_at` moves to the past, the sweep loop makes it `Expired`; a later reconnect receives no CALL |
+| Stale dispatch | A `Dispatched` command whose charger never answers becomes `Indeterminate` through the sweep loop (Control stale threshold 2 s; the gateway response timeout is 30 s, so the sweep, not the gateway, does it) |
+Parity exceptions (rule E1), documented on `startCoordinator`: outbox poll 100 ms and sweep 200 ms (production 1 s and 15 s); the job consumer long-polls for 1 s and retries after 1 s; leases are read through a key prefix (the app uses none); the role has a test password. The command-work queue itself uses `command-queue.json`. Negative assertions listen for 300 ms; the "retry stopped" check waits 1.5 s, longer than one retry backoff.
 ## Local versus cloud tests
 
 Local tests verify application behavior. Cloud tests verify the deployed system and its AWS integrations.

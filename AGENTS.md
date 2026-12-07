@@ -10,6 +10,7 @@ Details: [docs/architecture.md](docs/architecture.md).
 apps/ocpp-gateway        WebSocket / OCPP-J adapter (protocol only; no business rules)
 apps/charging-control    Fastify HTTP API; domain modules; owns all DB writes
 apps/charging-event-processor  SQS consumer: inbound queue -> Control /internal/ocpp/events
+apps/command-reconciliation-coordinator  Outbox publisher, command-work job consumer, sweep (ADR 0008); no HTTP API
 packages/contracts       Version-independent DTOs and event envelopes (zod)
 packages/ocpp-1.6        Frames, error codes, schemas, 1.6 <-> canonical adapters
 packages/ocpp-2.0.1      2.0.1 frames, error codes, OCA schemas, 2.0.1 <-> canonical adapters

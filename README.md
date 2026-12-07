@@ -36,6 +36,7 @@ has one shape for both versions. Late authorization (an `Updated` carrying an `i
 apps/ocpp-gateway        WebSocket / OCPP-J adapter (protocol only; no business rules)
 apps/charging-control    Fastify HTTP API; domain modules; owns all DB writes
 apps/charging-event-processor  SQS consumer: inbound queue -> Control /internal/ocpp/events
+apps/command-reconciliation-coordinator  Outbox publisher, command-work job consumer, sweep (ADR 0008)
 packages/contracts       Version-independent DTOs and event envelopes (zod)
 packages/ocpp-1.6        Frames, error codes, OCA JSON schemas, 1.6 <-> canonical adapters
 packages/ocpp-2.0.1      2.0.1 frames, error codes, OCA JSON schemas, 2.0.1 <-> canonical adapters
@@ -61,10 +62,10 @@ npm test                       # unit + protocol + parity + integration + failur
 npm run test:unit              # no containers needed
 ```
 
-Local environment (all three services against local PostgreSQL and ElasticMQ):
+Local environment (all four services against local PostgreSQL and ElasticMQ):
 
 ```bash
-npm run local:up                     # npm ci, build, containers, migrations, seed, start control, gateway, processor
+npm run local:up                     # npm ci, build, containers, migrations, seed, start control, gateway, processor, coordinator
 npm run local:up -- --skip-install   # same without npm ci (faster refresh after a code change)
 npm run local:up -- --fresh          # also recreate the containers: empty database and queues
 npm run local:status                 # services, containers, inbound queue and DLQ depth

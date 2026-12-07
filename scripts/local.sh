@@ -1,12 +1,12 @@
 #!/usr/bin/env bash
-# Local environment: dependencies (PostgreSQL, ElasticMQ) in Docker, the three services as Node processes.
+# Local environment: dependencies (PostgreSQL, ElasticMQ) in Docker, the four services as Node processes.
 #
 #   scripts/local.sh up [--skip-install] [--fresh]   install, build, start containers, migrate, seed, start services
 #   scripts/local.sh down [--containers]             stop the services (and the containers with --containers)
-#   scripts/local.sh stop <service>                  stop one service (control|gateway|processor)
+#   scripts/local.sh stop <service>                  stop one service (control|gateway|processor|coordinator)
 #   scripts/local.sh start <service>                 start one stopped service from the current build
 #   scripts/local.sh status                          services, containers, queue and DLQ depth
-#   scripts/local.sh logs [control|gateway|processor] follow the service logs
+#   scripts/local.sh logs [control|gateway|processor|coordinator] follow the service logs
 #
 # `up` is safe to re-run: it stops running services first, migrations are forward-only and the seed is idempotent.
 # --fresh recreates the containers, which empties the database (tmpfs) and the queues (in memory).
@@ -21,7 +21,7 @@ source scripts/local.env
 RUN_DIR="$REPO_ROOT/.local"
 LOG_DIR="$RUN_DIR/logs"
 PID_DIR="$RUN_DIR/pids"
-SERVICES=(control gateway processor)
+SERVICES=(control gateway processor coordinator)
 
 log() { printf '[%s] %s\n' "$(date +%H:%M:%S)" "$*"; }
 die() { log "ERROR: $*" >&2; exit 1; }
@@ -31,18 +31,19 @@ entrypoint() {
     control) echo apps/charging-control/dist/main.js ;;
     gateway) echo apps/ocpp-gateway/dist/main.js ;;
     processor) echo apps/charging-event-processor/dist/main.js ;;
+    coordinator) echo apps/command-reconciliation-coordinator/dist/main.js ;;
   esac
 }
 
 pid_of() { [[ -f "$PID_DIR/$1.pid" ]] && cat "$PID_DIR/$1.pid" || true; }
 running() { local p; p="$(pid_of "$1")"; [[ -n "$p" ]] && kill -0 "$p" 2>/dev/null; }
 
-valid_service() { [[ " ${SERVICES[*]} " == *" $1 "* ]] || die "unknown service '$1' (control|gateway|processor)"; }
+valid_service() { [[ " ${SERVICES[*]} " == *" $1 "* ]] || die "unknown service '$1' (control|gateway|processor|coordinator)"; }
 
-stop_services() { # $@ = services to stop (default: all, processor and gateway before Control)
+stop_services() { # $@ = services to stop (default: all, coordinator, processor and gateway before Control)
   local svc p waited
   local targets=("$@")
-  ((${#targets[@]})) || targets=(processor gateway control)
+  ((${#targets[@]})) || targets=(coordinator processor gateway control)
   for svc in "${targets[@]}"; do
     if running "$svc"; then
       p="$(pid_of "$svc")"
@@ -90,6 +91,20 @@ compose_up() {
   fi
 }
 
+# The coordinator's role has no login after the migrations (migration 0009 creates it NOLOGIN). Give it the local one.
+# Run as the container's admin user; ALTER ROLE is idempotent.
+setup_coordinator_login() {
+  docker compose exec -T postgres psql -U csms -d csms -v ON_ERROR_STOP=1 -q \
+    -c "ALTER ROLE csms_coordinator LOGIN PASSWORD 'csms'" >/dev/null || die "could not give csms_coordinator a login"
+}
+# An ElasticMQ container started before the command-work queue existed does not have it (it reads elasticmq.conf at start).
+# Recreating it is safe locally: queues are in memory.
+ensure_command_queue() {
+  curl -fsS -o /dev/null "$COMMAND_QUEUE_URL?Action=GetQueueAttributes&AttributeName.1=All" 2>/dev/null && return
+  log "command-work queue missing in ElasticMQ (started from an older elasticmq.conf); recreating the container"
+  docker compose up -d --force-recreate --wait elasticmq || die "could not recreate ElasticMQ"
+  curl -fsS -o /dev/null "$COMMAND_QUEUE_URL?Action=GetQueueAttributes&AttributeName.1=All" 2>/dev/null || die "queue csms-local-command-work still missing at $COMMAND_QUEUE_URL"
+}
 launch() { # $1 = service; starts it and waits until it is ready
   case "$1" in
     control)
@@ -103,6 +118,9 @@ launch() { # $1 = service; starts it and waits until it is ready
       sleep 3
       running processor || { tail -20 "$LOG_DIR/processor.log" >&2; die "processor exited during startup (log above)"; }
       grep -q 'event processor started' "$LOG_DIR/processor.log" || log "warning: processor has not logged 'event processor started' yet" ;;
+    coordinator)
+      start_service coordinator PORT="$COORDINATOR_PORT"
+      wait_http coordinator "http://127.0.0.1:$COORDINATOR_PORT/readyz" ;;
   esac
 }
 
@@ -122,17 +140,21 @@ cmd_up() {
   # Exported shell variables override scripts/local.env; show what is in effect so a stale export is visible.
   log "DATABASE_URL=$DATABASE_URL"
   log "INBOUND_QUEUE_URL=$INBOUND_QUEUE_URL  CONTROL_BASE_URL=$CONTROL_BASE_URL"
+  log "COMMAND_QUEUE_URL=$COMMAND_QUEUE_URL  COORDINATOR_DATABASE_URL=$COORDINATOR_DATABASE_URL"
   stop_services
   if $install; then log "npm ci"; npm ci --no-audit --no-fund; fi
   log "build"; npm run build
   if $fresh; then log "recreating containers (empty database and queues)"; docker compose rm -sf postgres elasticmq redis; fi
   log "starting PostgreSQL, ElasticMQ and Redis"; compose_up
+  ensure_command_queue
   log "migrations"; node apps/charging-control/dist/migrate.js
+  log "coordinator database login"; setup_coordinator_login
   log "seed (demo stations, drivers, tags)"; SEED_ENVIRONMENT=local node apps/charging-control/dist/seed.js
 
   launch control
   launch gateway
   launch processor
+  launch coordinator
 
   cat <<EOF
 
@@ -142,20 +164,21 @@ Local environment is up.
   OCPP 2.0.1     ws://127.0.0.1:$GATEWAY_PORT/ocpp/<stationId>   (subprotocol ocpp2.0.1, Basic auth)
   Demo stations  DEMO-001..003 / password demo-<stationId>      Demo tags DEMOTAG001 (Accepted), 002, 003 (Invalid)
   Queue          $INBOUND_QUEUE_URL (DLQ: csms-local-inbound-dlq)
-  Logs           npm run local:logs [-- control|gateway|processor]
+  Command queue  $COMMAND_QUEUE_URL (DLQ: csms-local-command-work-dlq); coordinator health http://127.0.0.1:$COORDINATOR_PORT/readyz
+  Logs           npm run local:logs [-- control|gateway|processor|coordinator]
   Status / stop  npm run local:status   /   npm run local:down
 EOF
 }
 
 cmd_stop() {
-  [[ $# -eq 1 ]] || die "usage: scripts/local.sh stop <control|gateway|processor>"
+  [[ $# -eq 1 ]] || die "usage: scripts/local.sh stop <control|gateway|processor|coordinator>"
   valid_service "$1"
   running "$1" || { log "$1 is not running"; return; }
   stop_services "$1"
 }
 
 cmd_start() {
-  [[ $# -eq 1 ]] || die "usage: scripts/local.sh start <control|gateway|processor>"
+  [[ $# -eq 1 ]] || die "usage: scripts/local.sh start <control|gateway|processor|coordinator>"
   valid_service "$1"
   running "$1" && { log "$1 is already running (pid $(pid_of "$1"))"; return; }
   [[ -f "$(entrypoint "$1")" ]] || die "$(entrypoint "$1") not built; run scripts/local.sh up first"
@@ -175,6 +198,8 @@ cmd_status() {
   docker compose ps postgres elasticmq redis --format '{{.Service}}: {{.State}} {{.Status}}' 2>/dev/null || true
   echo "inbound queue: $(queue_depth "$INBOUND_QUEUE_URL")"
   echo "inbound DLQ:   $(queue_depth "$INBOUND_DLQ_URL")"
+  echo "command queue: $(queue_depth "$COMMAND_QUEUE_URL")"
+  echo "command DLQ:   $(queue_depth "$COMMAND_DLQ_URL")"
 }
 
 cmd_logs() {
