@@ -14,6 +14,10 @@ import bootRequest from './schemas/BootNotification.json' with { type: 'json' };
 import bootResponse from './schemas/BootNotificationResponse.json' with { type: 'json' };
 import heartbeatRequest from './schemas/Heartbeat.json' with { type: 'json' };
 import heartbeatResponse from './schemas/HeartbeatResponse.json' with { type: 'json' };
+import remoteStartRequest from './schemas/RemoteStartTransaction.json' with { type: 'json' };
+import remoteStartResponse from './schemas/RemoteStartTransactionResponse.json' with { type: 'json' };
+import remoteStopRequest from './schemas/RemoteStopTransaction.json' with { type: 'json' };
+import remoteStopResponse from './schemas/RemoteStopTransactionResponse.json' with { type: 'json' };
 import { ErrorCode, OcppCallError } from './errors.js';
 
 /** Actions this slice supports, with their official OCA JSON schemas (see schemas/SOURCES.md). */
@@ -120,4 +124,62 @@ export function assertValidResponsePayload(action: SupportedAction, payload: unk
     'Server produced an invalid response payload',
     { errors: (validate.errors ?? []).map(describe) },
   );
+}
+
+// ---------- Outbound (CSMS -> station) ----------
+
+/** Our own outbound payload does not conform to the OCA schema. A bug on our side; it must never reach the wire. */
+export class OutboundPayloadError extends Error {
+  constructor(
+    message: string,
+    readonly errors: string[] = [],
+  ) {
+    super(message);
+    this.name = 'OutboundPayloadError';
+  }
+}
+
+export type OutboundResponse = { ok: true; status: 'Accepted' | 'Rejected' } | { ok: false; reason: string };
+
+const outboundRequestValidators = {
+  START: ajv.compile(remoteStartRequest),
+  STOP: ajv.compile(remoteStopRequest),
+};
+const outboundResponseValidators = {
+  START: ajv.compile(remoteStartResponse),
+  STOP: ajv.compile(remoteStopResponse),
+};
+
+// Error text carries only schema paths and keyword messages, never payload values (the payload may hold an idTag).
+function assertOutboundRequest(kind: 'START' | 'STOP', action: string, payload: unknown): void {
+  const validate = outboundRequestValidators[kind];
+  if (validate(payload)) return;
+  const errors = (validate.errors ?? []).map(describe);
+  throw new OutboundPayloadError(`Outbound ${action} payload is invalid: ${errors.join('; ')}`, errors);
+}
+
+function parseOutboundResponse(kind: 'START' | 'STOP', payload: unknown): OutboundResponse {
+  const validate = outboundResponseValidators[kind];
+  if (!validate(payload)) {
+    return { ok: false, reason: (validate.errors ?? []).map(describe).join('; ') || 'Response does not conform to schema' };
+  }
+  const status = (payload as { status: 'Accepted' | 'Rejected' }).status;
+  return { ok: true, status };
+}
+
+/** Throws OutboundPayloadError if our RemoteStartTransaction payload violates the schema. */
+export function validateRemoteStartRequest(payload: unknown): void {
+  assertOutboundRequest('START', 'RemoteStartTransaction', payload);
+}
+/** Throws OutboundPayloadError if our RemoteStopTransaction payload violates the schema. */
+export function validateRemoteStopRequest(payload: unknown): void {
+  assertOutboundRequest('STOP', 'RemoteStopTransaction', payload);
+}
+/** Station's RemoteStartTransaction response: `ok:false` when it is not schema-valid (the CALL then counts as an invalid response). */
+export function parseRemoteStartResponse(payload: unknown): OutboundResponse {
+  return parseOutboundResponse('START', payload);
+}
+/** Station's RemoteStopTransaction response: `ok:false` when it is not schema-valid. */
+export function parseRemoteStopResponse(payload: unknown): OutboundResponse {
+  return parseOutboundResponse('STOP', payload);
 }

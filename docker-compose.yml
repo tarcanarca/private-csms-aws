@@ -1,4 +1,4 @@
-# Local development dependencies only. PostgreSQL, and ElasticMQ as the local SQS emulator (Phase 2). Redis arrives in Phase 4.
+# Local development dependencies only. PostgreSQL, ElasticMQ as the local SQS emulator (Phase 2), and Redis (Phase 4).
 services:
   postgres:
     image: postgres:16-alpine
@@ -25,6 +25,18 @@ services:
       - "127.0.0.1:${ELASTICMQ_HOST_PORT:-9324}:9324"
     healthcheck:
       test: ["CMD-SHELL", "wget -q -O- 'http://localhost:9324/?Action=ListQueues' >/dev/null || exit 1"]
+      interval: 2s
+      timeout: 3s
+      retries: 30
+  redis:
+    # Production uses ElastiCache with the settings in infrastructure/config/redis.json (environment parity rule E1).
+    # Image tag and eviction policy must match that file; tests/parity/redis.test.ts checks both.
+    image: redis:7.0-alpine
+    command: ["redis-server", "--maxmemory-policy", "noeviction"]
+    ports:
+      - "127.0.0.1:${REDIS_HOST_PORT:-6380}:6379" # 6380 avoids clashing with a host Redis on 6379
+    healthcheck:
+      test: ["CMD", "redis-cli", "ping"]
       interval: 2s
       timeout: 3s
       retries: 30

@@ -3,8 +3,8 @@ import http from 'node:http';
 import type { Duplex } from 'node:stream';
 import { StationIdSchema } from '@csms/contracts';
 import type { Logger } from '@csms/observability';
-import { SUBPROTOCOL_16, ErrorCode as ErrorCode16, serializeCallError as serializeCallError16 } from '@csms/ocpp-1.6';
-import { SUBPROTOCOL_201, ErrorCode as ErrorCode201, serializeCallError as serializeCallError201 } from '@csms/ocpp-2.0.1';
+import { SUBPROTOCOL_16, ErrorCode as ErrorCode16, parseFrame as parseFrame16, serializeCallError as serializeCallError16 } from '@csms/ocpp-1.6';
+import { SUBPROTOCOL_201, ErrorCode as ErrorCode201, parseFrame as parseFrame201, serializeCallError as serializeCallError201 } from '@csms/ocpp-2.0.1';
 import { WebSocketServer, type RawData, type WebSocket } from 'ws';
 import type { GatewayConfig } from './config.js';
 import { ControlUnavailableError, type ControlPort } from './control-client.js';
@@ -12,6 +12,7 @@ import type { InboundPublisher } from '@csms/messaging';
 import type { ConnectivityReporter } from './connectivity-reporter.js';
 import { Ocpp16Session } from './session.js';
 import { Ocpp201Session } from './session-201.js';
+import { PendingCalls } from './pending-calls.js';
 import type { SessionOptions, StationSession } from './station-session.js';
 
 const CLOSE_SUPERSEDED = 4000;
@@ -25,12 +26,69 @@ export function selectSubprotocol(offered: Iterable<string>): Subprotocol | null
   return null;
 }
 
-const PROTOCOLS: Record<Subprotocol, { session: (o: SessionOptions) => StationSession; internalError: () => string }> = {
+/**
+ * A local connection as seen by command delivery. `epoch` is the Control-issued fencing epoch of this connection,
+ * or null until it is known (set by `GatewayServer.setEpoch`).
+ */
+export interface ConnectionHandle {
+  readonly connectionId: string;
+  readonly protocol: Subprotocol;
+  readonly epoch: number | null;
+  /** Writes one frame. Throws when the socket is not open. */
+  send(frame: string): void;
+  readonly pendingCalls: PendingCalls;
+}
+/** One new connection as seen by the ownership flow. */
+export interface ConnectionContext {
+  stationId: string;
+  connectionId: string;
+  /** Records the fencing epoch on this connection; false when it is no longer the station's current one. */
+  setEpoch(epoch: number): boolean;
+  /** Closes the socket (4000 = superseded). */
+  close(code: number, reason: string): void;
+  isOpen(): boolean;
+}
+/**
+ * Cross-instance ownership hooks (ADR 0008), kept narrow so the server is testable without Redis. When present, the
+ * lifecycle owns the `connected` report (it needs Control's answer); the server still reports heartbeat/disconnect.
+ */
+export interface ConnectionLifecycle {
+  /** Must not throw and must not block: runs beside the OCPP reply path. */
+  onConnected(ctx: ConnectionContext): void;
+  onClosed(stationId: string, connectionId: string): void;
+  /** Graceful drain: release leases, unsubscribe, close clients. */
+  stop(): Promise<void>;
+}
+/** What CommandDelivery needs from the server. */
+export interface ConnectionDirectory {
+  getConnection(stationId: string): ConnectionHandle | undefined;
+}
+class Connection implements ConnectionHandle {
+  epoch: number | null = null;
+  readonly pendingCalls = new PendingCalls();
+  constructor(
+    readonly connectionId: string,
+    readonly protocol: Subprotocol,
+    private readonly ws: WebSocket,
+  ) {}
+  send(frame: string): void {
+    if (this.ws.readyState !== this.ws.OPEN) throw new Error('Socket is not open');
+    this.ws.send(frame);
+  }
+}
+// Cheap pre-check so CALLs (the common case) are not parsed twice: only frames starting [3 or [4 are candidates.
+const RESPONSE_FRAME = /^\s*\[\s*[34]\s*,/;
+const PROTOCOLS: Record<
+  Subprotocol,
+  { session: (o: SessionOptions) => StationSession; internalError: () => string; parseFrame: (raw: string) => ReturnType<typeof parseFrame16> | ReturnType<typeof parseFrame201> }
+> = {
   [SUBPROTOCOL_16]: {
+    parseFrame: parseFrame16,
     session: (o) => new Ocpp16Session(o),
     internalError: () => serializeCallError16(null, ErrorCode16.InternalError, 'Internal error'),
   },
   [SUBPROTOCOL_201]: {
+    parseFrame: parseFrame201,
     session: (o) => new Ocpp201Session(o),
     internalError: () => serializeCallError201(null, ErrorCode201.InternalError, 'Internal error'),
   },
@@ -53,6 +111,7 @@ export class GatewayServer {
   private readonly http: http.Server;
   private readonly wss: WebSocketServer;
   private readonly sockets = new Map<string, WebSocket>();
+  private readonly connections = new Map<string, Connection>();
   private draining = false;
   private pingTimer: NodeJS.Timeout | undefined;
 
@@ -63,6 +122,7 @@ export class GatewayServer {
     private readonly logger: Logger,
     private readonly clock: () => Date = () => new Date(),
     private readonly connectivity?: ConnectivityReporter,
+    private readonly lifecycle?: ConnectionLifecycle,
   ) {
     this.wss = new WebSocketServer({
       noServer: true,
@@ -87,6 +147,17 @@ export class GatewayServer {
     return this.sockets.size;
   }
 
+  /** The live local connection of a station, if any. */
+  getConnection(stationId: string): ConnectionHandle | undefined {
+    return this.connections.get(stationId);
+  }
+  /** Records the fencing epoch of a connection. False when that connection is no longer the station's current one. */
+  setEpoch(stationId: string, connectionId: string, epoch: number): boolean {
+    const c = this.connections.get(stationId);
+    if (!c || c.connectionId !== connectionId) return false;
+    c.epoch = epoch;
+    return true;
+  }
   async start(): Promise<number> {
     await new Promise<void>((resolve) => this.http.listen(this.config.port, '0.0.0.0', resolve));
     this.pingTimer = setInterval(() => this.pingAll(), this.config.pingIntervalMs);
@@ -111,6 +182,7 @@ export class GatewayServer {
     // 'close' handlers queue the disconnect reports; let them start, then wait (each is time-bounded).
     await new Promise<void>((resolve) => setImmediate(resolve));
     await this.connectivity?.flush();
+    await this.lifecycle?.stop();
     this.http.closeAllConnections();
     await new Promise<void>((resolve) => this.http.close(() => resolve()));
   }
@@ -165,9 +237,21 @@ export class GatewayServer {
     // Newest connection wins on this instance. Cross-instance fencing is Phase 4 (Redis lease + epoch).
     const previous = this.sockets.get(stationId);
     this.sockets.set(stationId, ws);
+    const connection = new Connection(connectionId, protocol, ws);
+    this.connections.set(stationId, connection);
     previous?.close(CLOSE_SUPERSEDED, 'Superseded by a newer connection');
     log.info('station connected');
-    void this.connectivity?.connected(stationId, connectionId);
+    if (this.lifecycle) {
+      this.lifecycle.onConnected({
+        stationId,
+        connectionId,
+        setEpoch: (epoch) => this.setEpoch(stationId, connectionId, epoch),
+        close: (code, reason) => ws.close(code, reason),
+        isOpen: () => ws.readyState === ws.OPEN,
+      });
+    } else {
+      void this.connectivity?.connected(stationId, connectionId);
+    }
 
     const session = adapter.session({
       stationId,
@@ -185,10 +269,25 @@ export class GatewayServer {
 
     ws.on('message', (data: RawData, isBinary: boolean) => {
       if (isBinary) return ws.close(1003, 'Binary frames are not supported');
+      // Responses to our own CALLs bypass the inbound chain and its backlog limit: a CALLRESULT must never wait
+      // behind an inbound CALL (ADR 0008). Anything that does not parse as a response takes the normal path.
+      const raw = rawToString(data);
+      if (RESPONSE_FRAME.test(raw)) {
+        const frame = adapter.parseFrame(raw);
+        if (frame.kind === 'result' || frame.kind === 'error') {
+          void this.connectivity?.seen(stationId, connectionId);
+          const matched =
+            frame.kind === 'result'
+              ? connection.pendingCalls.resolveResult(frame.id, frame.payload)
+              : connection.pendingCalls.resolveError(frame.id, frame.code, frame.description);
+          // Never log the payload: it is station-controlled and may echo command data.
+          if (!matched) log.warn({ ocppMessageId: frame.id, frameKind: frame.kind }, 'ignoring response without a pending call');
+          return;
+        }
+      }
       if (queued >= this.config.maxQueuedCalls) return ws.close(1008, 'Too many outstanding messages');
       queued++;
       void this.connectivity?.seen(stationId, connectionId);
-      const raw = rawToString(data);
       chain = chain
         .then(async () => {
           const reply = await session.handleMessage(raw);
@@ -203,8 +302,11 @@ export class GatewayServer {
     ws.on('error', (err) => log.warn({ err: err.message }, 'socket error'));
     ws.on('close', (code) => {
       if (this.sockets.get(stationId) === ws) this.sockets.delete(stationId);
+      if (this.connections.get(stationId) === connection) this.connections.delete(stationId);
+      connection.pendingCalls.failAll('connection_lost');
       log.info({ code }, 'station disconnected');
       void this.connectivity?.disconnected(stationId, connectionId);
+      this.lifecycle?.onClosed(stationId, connectionId);
     });
   }
 

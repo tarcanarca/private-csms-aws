@@ -6,12 +6,15 @@ export type Frame = unknown[];
 export class TestCharger {
   private readonly waiting: Array<(f: Frame) => void> = [];
   private readonly received: Frame[] = [];
+  /** Every frame the charger got from the gateway, in order, including those already consumed by next() and call(). */
+  readonly history: Frame[] = [];
   readonly closed: Promise<{ code: number }>;
   private nextId = 1;
 
   private constructor(readonly ws: WebSocket) {
     ws.on('message', (d) => {
       const frame = JSON.parse(d.toString()) as Frame;
+      this.history.push(frame);
       const w = this.waiting.shift();
       if (w) w(frame);
       else this.received.push(frame);
@@ -74,6 +77,18 @@ export class TestCharger {
     return this.next();
   }
 
+  /** Answers a CALL the gateway sent to this charger (CSMS-initiated, ADR 0008). */
+  respond(callId: string, payload: unknown): void {
+    this.ws.send(JSON.stringify([3, callId, payload]));
+  }
+  /** Number of CALL frames (message type 2) the gateway sent to this charger. */
+  serverCalls(): number {
+    return this.history.filter((f) => f[0] === 2).length;
+  }
+  /** Answers a CALL with a CALLERROR (CSMS-initiated, ADR 0008). */
+  respondError(callId: string, code: string, description = ''): void {
+    this.ws.send(JSON.stringify([4, callId, code, description, {}]));
+  }
   close(): void {
     this.ws.close();
   }

@@ -55,6 +55,15 @@ function invalid(id: string | null, description: string): Frame {
   return { kind: 'invalid', id, code: ErrorCode.FormationViolation, description };
 }
 
+/** CSMS-initiated CALL. The message id must be 1..36 characters (the same bound parseFrame enforces). */
+export function serializeCall(id: string, action: string, payload: unknown): string {
+  if (id.length === 0 || id.length > MAX_ID_LENGTH) {
+    throw new RangeError(`Message id must be 1..${MAX_ID_LENGTH} characters`);
+  }
+  if (action.length === 0) throw new RangeError('Action must not be empty');
+  return JSON.stringify([MessageType.Call, id, action, payload]);
+}
+
 export function serializeCallResult(id: string, payload: unknown): string {
   return JSON.stringify([MessageType.CallResult, id, payload]);
 }

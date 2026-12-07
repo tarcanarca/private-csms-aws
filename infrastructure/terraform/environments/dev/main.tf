@@ -4,6 +4,7 @@ locals {
   ecs_desired_count = var.paused ? 0 : var.ecs_desired_count
   nat_gateway_count = var.paused ? 0 : 1
   inbound_queue     = jsondecode(file("${path.module}/../../../config/inbound-queue.json"))
+  redis             = jsondecode(file("${path.module}/../../../config/redis.json"))
 }
 
 module "network" {
@@ -46,6 +47,21 @@ module "inbound_queue" {
   dlq_message_retention_seconds = local.inbound_queue.dlqMessageRetentionSeconds
 }
 
+# Gateway lease and wakeup routing hints (ADR 0008). Shared with the local container and test Redis (rule E1).
+# Reachable from the gateway only until the command coordinator (a later task) exists; add its security group then.
+module "redis" {
+  source                     = "../../modules/cache"
+  name                       = "${local.name}-redis"
+  vpc_id                     = module.network.vpc_id
+  subnet_ids                 = module.network.private_subnet_ids
+  ingress_security_group_ids = [module.gateway.security_group_id]
+  engine_version             = local.redis.engineVersion
+  parameter_group_family     = local.redis.parameterGroupFamily
+  node_type                  = local.redis.nodeType
+  num_cache_nodes            = local.redis.numCacheNodes
+  port                       = local.redis.port
+  maxmemory_policy           = local.redis.maxmemoryPolicy
+}
 module "public_alb" {
   source               = "../../modules/alb"
   name                 = "${local.name}-public"
@@ -196,3 +212,4 @@ output "database_master_secret_arn" { value = module.database.master_secret_arn 
 output "inbound_queue_url" { value = module.inbound_queue.url }
 output "inbound_dlq_url" { value = module.inbound_queue.dlq_url }
 output "idtag_pepper_secret_arn" { value = aws_secretsmanager_secret.idtag_pepper.arn }
+output "redis_endpoint" { value = module.redis.endpoint }

@@ -5,6 +5,7 @@ export * from './boot.js';
 export * from './authorize.js';
 export * from './transaction.js';
 export * from './async-events.js';
+export * from './outbound.js';
 
 /** Subprotocol identifier negotiated in Sec-WebSocket-Protocol. */
 export const SUBPROTOCOL_201 = 'ocpp2.0.1';

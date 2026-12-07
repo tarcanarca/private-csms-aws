@@ -7,6 +7,7 @@ https://raw.githubusercontent.com/mobilityhouse/ocpp/master/ocpp/v201/schemas/ (
 Authoritative source: the OCA download https://openchargealliance.org/download-ocpp/ (OCPP 2.0.1 Part 3, requires the signed OCA package).
 
 TODO before production: diff these files against the OCA package.
+The four Request{Start,Stop}Transaction files (Phase 4, outbound) were retrieved from the same source on 2026-12-07.
 
 | File | SHA-256 |
 |---|---|
@@ -23,4 +24,8 @@ TODO before production: diff these files against the OCA package.
 | TransactionEventRequest.json | 66c92348d527c00992fc4c1278bd245cb56fa4a09a7260fe58b821e29506ccb2 |
 | TransactionEventResponse.json | ac3c1a93a866ba36a7649abce39749dd1b777d9ff9348c562f4f03d2ff71983f |
 
+| RequestStartTransactionRequest.json | 5cc3ba877ca78a98c22b31dbdfd1e83883533960a92fef16b7def0ae0bb0bde1 |
+| RequestStartTransactionResponse.json | f960372d52127a6f4873e9d43f12ed6a5d09c4c6f176af6ca9ebd9b374251e5e |
+| RequestStopTransactionRequest.json | a46d8edd43494273bb2ab3db15709afc09bc45f317576eaef66e8a34182432bf |
+| RequestStopTransactionResponse.json | 3990f1ea7a91498a82e88a3ad4bda622d5c5e5e480c49ac2cf114f666ffad39b |
 `tests/protocol/schema-provenance.test.ts` fails if a hash changes.

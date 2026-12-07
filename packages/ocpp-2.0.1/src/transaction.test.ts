@@ -27,6 +27,12 @@ describe('TransactionEvent Started adapter', () => {
       meterValue: [{ timestamp: '2026-12-04T10:00:00Z', sampledValue: [{ value: '2', unit: 'kWh', context: 'Transaction.Begin' }] }],
     });
   });
+  it('forwards transactionInfo.remoteStartId (ADR 0008 D5b)', () => {
+    const ctx = { stationId: 'CP1', connectionId: '11111111-1111-4111-8111-111111111111', ocppMessageId: 'm', receivedAt: new Date('2026-12-04T10:00:01Z') };
+    const withId = { ...p, transactionInfo: { ...p.transactionInfo, remoteStartId: 42 } };
+    expect(toCanonicalTransactionEventStarted(ctx, withId).remoteStartId).toBe(42);
+    expect(toCanonicalTransactionEventStarted(ctx, p)).not.toHaveProperty('remoteStartId');
+  });
   it('answers idTokenInfo only when a token was sent', () => {
     expect(fromTransactionEventStartedDecision({ authorizationStatus: 'Accepted' }, true)).toEqual({ idTokenInfo: { status: 'Accepted' } });
     expect(fromTransactionEventStartedDecision({ authorizationStatus: null }, false)).toEqual({});

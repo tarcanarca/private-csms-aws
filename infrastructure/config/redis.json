@@ -1,0 +1,13 @@
+{
+  "$comment": "Redis configuration: the single source for Terraform (modules/cache via environments/*), the local container (docker-compose.yml) and tests (tests/support/redis.ts). Environment parity rule E1 (docs/ENVIRONMENTS.md). Enforced by tests/parity/redis.test.ts.",
+  "engine": "redis",
+  "engineVersion": "7.1",
+  "parameterGroupFamily": "redis7",
+  "dockerImage": "redis:7.0-alpine",
+  "$dockerImageComment": "ElastiCache engine 7.1 has no matching Docker tag; the closest published line with the same command set and the same maxmemory-policy behaviour is 7.0.",
+  "maxmemoryPolicy": "noeviction",
+  "$maxmemoryPolicyComment": "Gateway leases (station owner routing hints) must never be evicted under memory pressure. With noeviction Redis rejects writes instead, which the gateway treats as 'Redis unavailable' and falls back to PostgreSQL (ADR 0008 D2).",
+  "nodeType": "cache.t4g.micro",
+  "numCacheNodes": 1,
+  "port": 6379
+}
