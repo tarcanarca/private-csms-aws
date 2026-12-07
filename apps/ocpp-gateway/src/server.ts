@@ -38,6 +38,27 @@ export interface ConnectionHandle {
   send(frame: string): void;
   readonly pendingCalls: PendingCalls;
 }
+/** One new connection as seen by the ownership flow. */
+export interface ConnectionContext {
+  stationId: string;
+  connectionId: string;
+  /** Records the fencing epoch on this connection; false when it is no longer the station's current one. */
+  setEpoch(epoch: number): boolean;
+  /** Closes the socket (4000 = superseded). */
+  close(code: number, reason: string): void;
+  isOpen(): boolean;
+}
+/**
+ * Cross-instance ownership hooks (ADR 0008), kept narrow so the server is testable without Redis. When present, the
+ * lifecycle owns the `connected` report (it needs Control's answer); the server still reports heartbeat/disconnect.
+ */
+export interface ConnectionLifecycle {
+  /** Must not throw and must not block: runs beside the OCPP reply path. */
+  onConnected(ctx: ConnectionContext): void;
+  onClosed(stationId: string, connectionId: string): void;
+  /** Graceful drain: release leases, unsubscribe, close clients. */
+  stop(): Promise<void>;
+}
 /** What CommandDelivery needs from the server. */
 export interface ConnectionDirectory {
   getConnection(stationId: string): ConnectionHandle | undefined;
@@ -101,6 +122,7 @@ export class GatewayServer {
     private readonly logger: Logger,
     private readonly clock: () => Date = () => new Date(),
     private readonly connectivity?: ConnectivityReporter,
+    private readonly lifecycle?: ConnectionLifecycle,
   ) {
     this.wss = new WebSocketServer({
       noServer: true,
@@ -160,6 +182,7 @@ export class GatewayServer {
     // 'close' handlers queue the disconnect reports; let them start, then wait (each is time-bounded).
     await new Promise<void>((resolve) => setImmediate(resolve));
     await this.connectivity?.flush();
+    await this.lifecycle?.stop();
     this.http.closeAllConnections();
     await new Promise<void>((resolve) => this.http.close(() => resolve()));
   }
@@ -218,7 +241,17 @@ export class GatewayServer {
     this.connections.set(stationId, connection);
     previous?.close(CLOSE_SUPERSEDED, 'Superseded by a newer connection');
     log.info('station connected');
-    void this.connectivity?.connected(stationId, connectionId);
+    if (this.lifecycle) {
+      this.lifecycle.onConnected({
+        stationId,
+        connectionId,
+        setEpoch: (epoch) => this.setEpoch(stationId, connectionId, epoch),
+        close: (code, reason) => ws.close(code, reason),
+        isOpen: () => ws.readyState === ws.OPEN,
+      });
+    } else {
+      void this.connectivity?.connected(stationId, connectionId);
+    }
 
     const session = adapter.session({
       stationId,
@@ -273,6 +306,7 @@ export class GatewayServer {
       connection.pendingCalls.failAll('connection_lost');
       log.info({ code }, 'station disconnected');
       void this.connectivity?.disconnected(stationId, connectionId);
+      this.lifecycle?.onClosed(stationId, connectionId);
     });
   }
 

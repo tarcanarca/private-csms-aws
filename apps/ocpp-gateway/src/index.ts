@@ -1,4 +1,4 @@
-export { GatewayServer, selectSubprotocol, type Subprotocol, type ConnectionHandle, type ConnectionDirectory } from './server.js';
+export { GatewayServer, selectSubprotocol, type Subprotocol, type ConnectionHandle, type ConnectionDirectory, type ConnectionContext, type ConnectionLifecycle } from './server.js';
 export { PendingCalls, type PendingResult } from './pending-calls.js';
 export { CommandDelivery, type CommandDeliveryOptions, type DeliveryResult } from './command-delivery.js';
 export { Ocpp16Session } from './session.js';
@@ -7,3 +7,7 @@ export type { StationSession, SessionOptions } from './station-session.js';
 export { HttpControlClient, ControlUnavailableError, type ControlPort, type ConnectivityPort, type ClaimResult } from './control-client.js';
 export { loadConfig, type GatewayConfig } from './config.js';
 export { ConnectivityReporter } from './connectivity-reporter.js';
+export { LeaseManager, readLease, leaseKey, type Lease, type RenewResult } from './lease.js';
+export { WakeupPublisher, WakeupSubscriber, WakeupMessageSchema, wakeupChannel, type WakeupMessage } from './wakeup.js';
+export { GatewayOwnership, createRedisOwnership, type DeliveryPort } from './ownership.js';
+export { createRedisClient, closeRedis } from './redis-client.js';

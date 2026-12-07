@@ -4,7 +4,7 @@ import type { Pool } from '@csms/persistence';
 import { createLogger, type Logger } from '@csms/observability';
 import { createEventHandler, HttpControlEventsClient } from '@csms/charging-event-processor';
 import { PublishUnavailableError, QueueConsumer, SqsInboundPublisher, createSqsClient, type InboundPublisher } from '@csms/messaging';
-import { ConnectivityReporter, GatewayServer, HttpControlClient, type GatewayConfig } from '@csms/ocpp-gateway';
+import { CommandDelivery, ConnectivityReporter, GatewayServer, HttpControlClient, createRedisOwnership, type GatewayConfig } from '@csms/ocpp-gateway';
 import type { FastifyInstance } from 'fastify';
 
 export const INTERNAL_TOKEN = 'test-internal-token';
@@ -34,6 +34,11 @@ export function gatewayConfig(over: Partial<GatewayConfig> & { controlBaseUrl: s
     maxQueuedCalls: 8,
     pingIntervalMs: 60_000,
     drainTimeoutMs: 1_000,
+    gatewayInstanceId: 'gw-test',
+    redisUrl: undefined,
+    leaseTtlMs: 90_000,
+    leaseRenewMs: 30_000,
+    redisCommandTimeoutMs: 1_000,
     ...over,
   };
 }
@@ -59,27 +64,45 @@ export async function startControl(
 export async function startGateway(
   controlBaseUrl: string,
   over: Partial<GatewayConfig> = {},
-  opts: { logger?: Logger; publisher?: InboundPublisher } = {},
+  opts: {
+    logger?: Logger;
+    publisher?: InboundPublisher;
+    /** Enables ownership (lease, wakeups, delivery on connect). `over.gatewayInstanceId`, `leaseTtlMs`, `leaseRenewMs` apply. */
+    redis?: { url: string; keyPrefix?: string };
+  } = {},
 ) {
   const log = opts.logger ?? logger;
   const config = gatewayConfig({ controlBaseUrl, ...over });
   const control = new HttpControlClient(controlBaseUrl, INTERNAL_TOKEN, {
     authMs: config.authTimeoutMs,
+    connectivityMs: config.connectivityTimeoutMs,
+    claimMs: config.commandClaimTimeoutMs,
     bootMs: config.bootTimeoutMs,
     authorizeMs: config.authorizeTimeoutMs,
     startTransactionMs: config.startTransactionTimeoutMs,
     transactionEventMs: config.transactionEventTimeoutMs,
   });
-  const server = new GatewayServer(
-    config,
-    control,
-    opts.publisher ?? NO_QUEUE,
-    log,
-    () => new Date(),
-    new ConnectivityReporter(control, log, { throttleMs: config.connectivityThrottleMs }),
-  );
+  const publisherPort = opts.publisher ?? NO_QUEUE;
+  const reporter = new ConnectivityReporter(control, log, { throttleMs: config.connectivityThrottleMs });
+  const ownership = opts.redis
+    ? createRedisOwnership({
+        config: { ...config, redisUrl: opts.redis.url },
+        reporter,
+        logger: log,
+        ...(opts.redis.keyPrefix !== undefined && { keyPrefix: opts.redis.keyPrefix }),
+        retryBaseMs: 50,
+      })
+    : undefined;
+  const server = new GatewayServer(config, control, publisherPort, log, () => new Date(), reporter, ownership);
+  const delivery = new CommandDelivery(server, control, publisherPort, log, {
+    gatewayInstanceId: config.gatewayInstanceId,
+    commandResponseTimeoutMs: config.commandResponseTimeoutMs,
+    publishRetryDelaysMs: [50, 100],
+  });
+  ownership?.bindDelivery(delivery);
+  await ownership?.start();
   const port = await server.start();
-  return { server, port };
+  return { server, port, delivery };
 }
 
 /** Publisher for tests that send no async messages: every publish fails like an unreachable queue. */

@@ -10,6 +10,8 @@ import {
   type BootDecision,
   type BootRequest,
   type ConnectivityEvent,
+  ConnectivityResultSchema,
+  type ConnectivityResult,
   TransactionEventStartedDecisionSchema,
   type TransactionEventStartedDecision,
   type TransactionEventStartedRequest,
@@ -43,7 +45,7 @@ export type ClaimResult = { kind: 'claimed'; command: ClaimedCommand } | { kind:
 
 /** Best-effort reporting of station connectivity. Never part of an OCPP reply. */
 export interface ConnectivityPort {
-  reportConnectivity(stationId: string, event: ConnectivityEvent): Promise<void>;
+  reportConnectivity(stationId: string, event: ConnectivityEvent): Promise<ConnectivityResult>;
 }
 
 export class ControlUnavailableError extends Error {
@@ -128,12 +130,15 @@ export class HttpControlClient implements ControlPort, ConnectivityPort {
     if (!parsed.success) throw new ControlUnavailableError('Control returned an invalid command list');
     return parsed.data.items;
   }
-  async reportConnectivity(stationId: string, event: ConnectivityEvent): Promise<void> {
-    await this.post(
+  async reportConnectivity(stationId: string, event: ConnectivityEvent): Promise<ConnectivityResult> {
+    const body = await this.post(
       `/internal/stations/${encodeURIComponent(stationId)}/connectivity`,
       event,
       this.timeouts.connectivityMs ?? 2_000,
     );
+    const parsed = ConnectivityResultSchema.safeParse(body);
+    if (!parsed.success) throw new ControlUnavailableError('Control returned an invalid connectivity result');
+    return parsed.data;
   }
 
   private async post(path: string, payload: unknown, timeoutMs: number): Promise<unknown> {

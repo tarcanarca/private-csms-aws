@@ -1,3 +1,5 @@
+import { randomUUID } from 'node:crypto';
+import { hostname } from 'node:os';
 export interface GatewayConfig {
   port: number;
   controlBaseUrl: string;
@@ -27,8 +29,24 @@ export interface GatewayConfig {
   maxQueuedCalls: number;
   pingIntervalMs: number;
   drainTimeoutMs: number;
+  /** Unique per running gateway task; names the wakeup channel and the lease owner (ADR 0008). */
+  gatewayInstanceId: string;
+  /**
+   * Redis for leases and wakeups. When absent the gateway runs without Redis: no lease, no wakeups, and no
+   * command delivery (inbound OCPP is unaffected).
+   */
+  redisUrl: string | undefined;
+  /** TTL of `csms:lease:{stationId}` (ADR 0008 lease TTL). */
+  leaseTtlMs: number;
+  /** Lease renew interval; must be well below the TTL. */
+  leaseRenewMs: number;
+  /** Upper bound for every Redis command; a slower Redis counts as down. */
+  redisCommandTimeoutMs: number;
 }
 
+export function defaultGatewayInstanceId(): string {
+  return `${hostname()}-${randomUUID().slice(0, 8)}`;
+}
 function int(env: NodeJS.ProcessEnv, key: string, fallback: number): number {
   const raw = env[key];
   if (raw === undefined || raw === '') return fallback;
@@ -46,6 +64,9 @@ export function loadConfig(env: NodeJS.ProcessEnv = process.env): GatewayConfig 
   if (!inboundQueueUrl) throw new Error('Missing required environment variable INBOUND_QUEUE_URL');
   const awsRegion = env['AWS_REGION'] ?? env['AWS_DEFAULT_REGION'];
   if (!awsRegion) throw new Error('Missing required environment variable AWS_REGION');
+  const leaseTtlMs = int(env, 'LEASE_TTL_MS', 90_000);
+  const leaseRenewMs = int(env, 'LEASE_RENEW_MS', 30_000);
+  if (leaseRenewMs >= leaseTtlMs) throw new Error('LEASE_RENEW_MS must be lower than LEASE_TTL_MS');
   return {
     port: int(env, 'PORT', 9000),
     controlBaseUrl,
@@ -68,5 +89,10 @@ export function loadConfig(env: NodeJS.ProcessEnv = process.env): GatewayConfig 
     maxQueuedCalls: int(env, 'MAX_QUEUED_CALLS', 8),
     pingIntervalMs: int(env, 'PING_INTERVAL_MS', 30_000),
     drainTimeoutMs: int(env, 'DRAIN_TIMEOUT_MS', 10_000),
+    gatewayInstanceId: env['GATEWAY_INSTANCE_ID'] || defaultGatewayInstanceId(),
+    redisUrl: env['REDIS_URL'] || undefined,
+    leaseTtlMs,
+    leaseRenewMs,
+    redisCommandTimeoutMs: int(env, 'REDIS_COMMAND_TIMEOUT_MS', 1_000),
   };
 }
