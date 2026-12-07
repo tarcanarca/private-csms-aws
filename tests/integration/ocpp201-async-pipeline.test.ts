@@ -25,7 +25,9 @@ describe('OCPP 2.0.1 async pipeline: gateway -> SQS -> processor -> Control', ()
 
   beforeAll(async () => {
     db = await createTestDatabase();
-    queue = await createTestQueue();
+    // Parity exception (rule E1, tests/support/sqs.ts): 2 receives instead of 5. The only retry-related checks here
+    // are where a conflicting event ends up; retry counts are covered in async-pipeline-redrive.test.ts.
+    queue = await createTestQueue({ maxReceiveCount: 2 });
     const sink = new Writable({ write: (c: Buffer, _e, cb) => void (logs.push(c.toString()), cb()) });
     const logger = createLogger('test', 'trace', sink);
     control = await startControl(db.pool, { logger });
@@ -151,7 +153,8 @@ describe('OCPP 2.0.1 async pipeline: gateway -> SQS -> processor -> Control', ()
     await drained();
     await ack(b, updatedOf(txId, 1, 99_999));
     await ack(a, endedOf(txId, 2, 12_000));
-    await drained();
+    // Not drained(): the conflicting Updated is invisible while it backs off, so the queue only empties after it is dead-lettered.
+    await vi.waitFor(async () => expect(await session(stationId)).toMatchObject({ state: 'Completed', completeness: 'Complete' }), WAIT);
     await ack(b, endedOf(txId, 7, 12_000));
     await vi.waitFor(async () => expect((await queue.depth(queue.dlqUrl)).visible).toBe(2), { timeout: 20_000, interval: 200 });
     const s = await session(stationId);

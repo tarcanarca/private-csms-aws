@@ -42,9 +42,13 @@ export interface TestQueue {
  *
  * Parity exceptions (rule E1): a random name per test file, so parallel test files do not share messages;
  * retention is sent but ignored by ElasticMQ 1.x; no SSE-SQS (not offered by ElasticMQ).
+ *
+ * Parity exception (rule E1), opt-in per queue: `maxReceiveCount` may be lowered (production: 5). Use it only in
+ * tests that check where a poison message ends up (DLQ routing), not how often it is retried: each extra receive
+ * costs one backoff of at least 1 s (SQS visibility is whole seconds). Tests of retry behaviour keep the default.
  */
-export async function createTestQueue(): Promise<TestQueue> {
-  const cfg = INBOUND_QUEUE_CONFIG;
+export async function createTestQueue(opts: { maxReceiveCount?: number } = {}): Promise<TestQueue> {
+  const cfg = { ...INBOUND_QUEUE_CONFIG, maxReceiveCount: opts.maxReceiveCount ?? INBOUND_QUEUE_CONFIG.maxReceiveCount };
   const client = createSqsClient({ region: SQS_REGION, endpoint: SQS_ENDPOINT });
   const name = `csms-test-${randomBytes(5).toString('hex')}`;
   let dlqUrl: string;
