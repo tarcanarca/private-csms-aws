@@ -97,6 +97,9 @@ export class InboundEventService {
       case 'EvseMeterValues':
         // Standalone 2.0.1 MeterValues carry no transaction id; not stored, as for 1.6 (ADR 0007 T11).
         return 'no_transaction';
+      case 'CommandOutcome':
+        // Replaced by the command service in task 1.5 of the Phase 4 plan (ADR 0008).
+        throw new Error('CommandOutcome handling is not implemented yet');
     }
   }
 
