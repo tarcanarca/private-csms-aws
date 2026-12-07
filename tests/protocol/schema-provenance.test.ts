@@ -21,6 +21,10 @@ const SETS: Array<{ name: string; dir: URL; expected: Record<string, string> }> 
       'BootNotificationResponse.json': 'abafc062cce4f3d2bad0c7c92ca72c13d69d8f0a7c7f549634848b8cc21d46f9',
       'Heartbeat.json': '83c5b67c13328fcafe90d3ca024e50f82d035f6ef481d917074cce728dfe459f',
       'HeartbeatResponse.json': 'f4df4789381766869c110245854bc47173973684352ed67382ffc9ded018bc21',
+      'RemoteStartTransaction.json': '57ba45cf2e91c333e22f6a7d79beeb70dde362e02da130636fbbefc95c7bea3b',
+      'RemoteStartTransactionResponse.json': '63aefad83ae23a9044e087692463efacc5f8086fe25f5e824417c9ea6bbb54e0',
+      'RemoteStopTransaction.json': 'd16df879894d00e4478eb6037eb4f1caf0a9d9edebefa7aff6160d88352aefdc',
+      'RemoteStopTransactionResponse.json': 'a846b40b409bc6901d75afeccac0f79f0f7bb73a2a868c13a45db5a73ad0b22f',
     },
   },
   {
@@ -39,6 +43,10 @@ const SETS: Array<{ name: string; dir: URL; expected: Record<string, string> }> 
       'StatusNotificationResponse.json': 'd3a498d7e9327e4b1e015e8f5380baaafa1edf29f3da13e8a5d3b29516bfa530',
       'TransactionEventRequest.json': '66c92348d527c00992fc4c1278bd245cb56fa4a09a7260fe58b821e29506ccb2',
       'TransactionEventResponse.json': 'ac3c1a93a866ba36a7649abce39749dd1b777d9ff9348c562f4f03d2ff71983f',
+      'RequestStartTransactionRequest.json': '5cc3ba877ca78a98c22b31dbdfd1e83883533960a92fef16b7def0ae0bb0bde1',
+      'RequestStartTransactionResponse.json': 'f960372d52127a6f4873e9d43f12ed6a5d09c4c6f176af6ca9ebd9b374251e5e',
+      'RequestStopTransactionRequest.json': 'a46d8edd43494273bb2ab3db15709afc09bc45f317576eaef66e8a34182432bf',
+      'RequestStopTransactionResponse.json': '3990f1ea7a91498a82e88a3ad4bda622d5c5e5e480c49ac2cf114f666ffad39b',
     },
   },
 ];

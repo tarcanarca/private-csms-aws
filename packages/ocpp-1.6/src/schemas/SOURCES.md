@@ -6,7 +6,7 @@ https://raw.githubusercontent.com/mobilityhouse/ocpp/master/ocpp/v16/schemas/ (a
 Cross-reference: https://ocpp-spec.org/schemas/v1.6/ ; authoritative source: the OCA download
 https://openchargealliance.org/download-ocpp/ (requires the signed OCA package).
 
-TODO before production: diff these files against the OCA package. Files added in Phase 2 were retrieved 2026-12-02 from the same source.
+TODO before production: diff these files against the OCA package. Files added in Phase 2 were retrieved 2026-12-02 from the same source. The four Remote{Start,Stop}Transaction files (Phase 4, outbound) were retrieved from the same source on 2026-12-07.
 
 | File | SHA-256 |
 |---|---|
@@ -25,4 +25,8 @@ TODO before production: diff these files against the OCA package. Files added in
 | Heartbeat.json | 83c5b67c13328fcafe90d3ca024e50f82d035f6ef481d917074cce728dfe459f |
 | HeartbeatResponse.json | f4df4789381766869c110245854bc47173973684352ed67382ffc9ded018bc21 |
 
+| RemoteStartTransaction.json | 57ba45cf2e91c333e22f6a7d79beeb70dde362e02da130636fbbefc95c7bea3b |
+| RemoteStartTransactionResponse.json | 63aefad83ae23a9044e087692463efacc5f8086fe25f5e824417c9ea6bbb54e0 |
+| RemoteStopTransaction.json | d16df879894d00e4478eb6037eb4f1caf0a9d9edebefa7aff6160d88352aefdc |
+| RemoteStopTransactionResponse.json | a846b40b409bc6901d75afeccac0f79f0f7bb73a2a868c13a45db5a73ad0b22f |
 `tests/protocol/schema-provenance.test.ts` fails if a hash changes.

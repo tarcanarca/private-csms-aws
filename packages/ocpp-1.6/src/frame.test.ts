@@ -1,6 +1,6 @@
 import { describe, expect, it } from 'vitest';
 import { ErrorCode } from './errors.js';
-import { parseFrame, serializeCallError, serializeCallResult } from './frame.js';
+import { parseFrame, serializeCallError, serializeCall, serializeCallResult } from './frame.js';
 
 describe('parseFrame', () => {
   it('parses a CALL', () => {
@@ -35,5 +35,20 @@ describe('serialization', () => {
   });
   it('serializes CALLERROR and uses "-1" when the id is unknown', () => {
     expect(JSON.parse(serializeCallError(null, ErrorCode.GenericError, 'd'))).toEqual([4, '-1', 'GenericError', 'd', {}]);
+  });
+});
+
+describe('serializeCall', () => {
+  it('serializes a CALL as a golden frame', () => {
+    expect(serializeCall('m-1', 'Act', { a: 1 })).toBe('[2,"m-1","Act",{"a":1}]');
+  });
+  it('round-trips through parseFrame', () => {
+    expect(parseFrame(serializeCall('m-1', 'Act', {}))).toEqual({ kind: 'call', id: 'm-1', action: 'Act', payload: {} });
+  });
+  it('rejects an empty or over-long message id and an empty action', () => {
+    expect(() => serializeCall('', 'Act', {})).toThrow(RangeError);
+    expect(() => serializeCall('x'.repeat(37), 'Act', {})).toThrow(RangeError);
+    expect(() => serializeCall('1', '', {})).toThrow(RangeError);
+    expect(serializeCall('x'.repeat(36), 'Act', {})).toContain('Act');
   });
 });

@@ -85,8 +85,8 @@ queue_depth() { # $1 = queue url; prints visible/in-flight
 }
 
 compose_up() {
-  if ! docker compose up -d --wait postgres elasticmq; then
-    die "containers did not start. If a port is taken (often by the compose project of another worktree), stop that project or set POSTGRES_HOST_PORT / ELASTICMQ_HOST_PORT."
+  if ! docker compose up -d --wait postgres elasticmq redis; then
+    die "containers did not start. If a port is taken (often by the compose project of another worktree), stop that project or set POSTGRES_HOST_PORT / ELASTICMQ_HOST_PORT / REDIS_HOST_PORT."
   fi
 }
 
@@ -125,8 +125,8 @@ cmd_up() {
   stop_services
   if $install; then log "npm ci"; npm ci --no-audit --no-fund; fi
   log "build"; npm run build
-  if $fresh; then log "recreating containers (empty database and queues)"; docker compose rm -sf postgres elasticmq; fi
-  log "starting PostgreSQL and ElasticMQ"; compose_up
+  if $fresh; then log "recreating containers (empty database and queues)"; docker compose rm -sf postgres elasticmq redis; fi
+  log "starting PostgreSQL, ElasticMQ and Redis"; compose_up
   log "migrations"; node apps/charging-control/dist/migrate.js
   log "seed (demo stations, drivers, tags)"; SEED_ENVIRONMENT=local node apps/charging-control/dist/seed.js
 
@@ -164,7 +164,7 @@ cmd_start() {
 
 cmd_down() {
   stop_services
-  if [[ "${1:-}" == "--containers" ]]; then log "stopping containers"; docker compose stop postgres elasticmq; fi
+  if [[ "${1:-}" == "--containers" ]]; then log "stopping containers"; docker compose stop postgres elasticmq redis; fi
 }
 
 cmd_status() {
@@ -172,7 +172,7 @@ cmd_status() {
   for svc in "${SERVICES[@]}"; do
     if running "$svc"; then echo "$svc: running (pid $(pid_of "$svc"))"; else echo "$svc: stopped"; fi
   done
-  docker compose ps postgres elasticmq --format '{{.Service}}: {{.State}} {{.Status}}' 2>/dev/null || true
+  docker compose ps postgres elasticmq redis --format '{{.Service}}: {{.State}} {{.Status}}' 2>/dev/null || true
   echo "inbound queue: $(queue_depth "$INBOUND_QUEUE_URL")"
   echo "inbound DLQ:   $(queue_depth "$INBOUND_DLQ_URL")"
 }
