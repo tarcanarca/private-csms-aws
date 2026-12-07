@@ -15,6 +15,7 @@ packages/ocpp-1.6        Frames, error codes, schemas, 1.6 <-> canonical adapter
 packages/ocpp-2.0.1      2.0.1 frames, error codes, OCA schemas, 2.0.1 <-> canonical adapters
 packages/domain/stations Pure station rules and repository port (no I/O)
 packages/domain/access   Drivers, RFID tags, authorization decision, repository port
+packages/domain/commands Remote command state machine, matching, timings, repository port
 packages/domain/sessions Charging sessions, stop/meter/status rules, 2.0.1 seqNo projection, repository ports
 packages/messaging       SQS publisher port and long-polling consumer (AWS SDK v3)
 packages/persistence     pg pool, transactions, migrator, SQL migrations, repositories
