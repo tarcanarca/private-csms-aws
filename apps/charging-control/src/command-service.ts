@@ -96,6 +96,7 @@ export class CommandService {
           sessionId: null,
           remoteStartId: null,
           idTagHash: tag.hash,
+          idTagHint: tag.hint,
           dispatchPayload: { idTag: req.idTag },
           expiresAt: new Date(now.getTime() + ttl * 1000).toISOString(),
         },
@@ -104,7 +105,7 @@ export class CommandService {
     );
     if (!created && !same(command)) throw new ConflictingIdempotencyKeyError();
     this.log.info({ commandId: command.id, stationId, commandType: 'RemoteStart', created }, 'Remote command accepted');
-    return { command: toView(command, [], created ? tag.hint : null), created };
+    return { command: toView(command, []), created };
   }
 
   async createRemoteStop(sessionId: string, idempotencyKey: string, req: RemoteStopRequest): Promise<CommandResult> {
@@ -127,6 +128,7 @@ export class CommandService {
           sessionId: session.id,
           remoteStartId: null,
           idTagHash: null,
+          idTagHint: null,
           dispatchPayload: { transactionId: session.transactionId },
           expiresAt: new Date(now.getTime() + ttl * 1000).toISOString(),
         },
@@ -150,9 +152,9 @@ export class CommandService {
     return c ? this.view(c) : null;
   }
 
-  /** Operator list for one station, creation order. */
-  async listCommands(stationId: string, state?: CommandState): Promise<CommandView[]> {
-    const rows = await this.repo.withTransaction((tx) => tx.listByStation(stationId, state));
+  /** Operator list, newest first, at most `limit` (default 100). */
+  async listCommands(filter: { stationId?: string; state?: CommandState }, limit = 100): Promise<CommandView[]> {
+    const rows = await this.repo.withTransaction((tx) => tx.list(filter, limit));
     return Promise.all(rows.map((c) => this.view(c)));
   }
 
@@ -238,8 +240,7 @@ function toAttemptView(a: StoredAttempt): CommandAttemptView {
   };
 }
 
-/** `idTagHint` is known only in the response that creates the command: the hint is not stored (see ADR 0008 follow-up). */
-function toView(c: StoredCommand, attempts: StoredAttempt[], idTagHint: string | null = null): CommandView {
+function toView(c: StoredCommand, attempts: StoredAttempt[]): CommandView {
   return {
     id: c.id,
     stationId: c.stationId,
@@ -249,7 +250,7 @@ function toView(c: StoredCommand, attempts: StoredAttempt[], idTagHint: string |
     evseId: c.evseId,
     sessionId: c.sessionId ?? c.matchedSessionId,
     matchedSessionId: c.matchedSessionId,
-    idTagHint,
+    idTagHint: c.idTagHint,
     expiresAt: c.expiresAt,
     dispatchedAt: c.dispatchedAt,
     createdAt: c.createdAt,

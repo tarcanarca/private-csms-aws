@@ -28,7 +28,7 @@ class FakeCommands implements CommandRepository {
           id: `00000000-0000-4000-8000-${String(this.rows.length + 1).padStart(12, '0')}`,
           requestIdempotencyKey: c.requestIdempotencyKey, stationId: c.stationId, commandType: c.commandType,
           connectorId: c.connectorId, evseId: c.evseId, sessionId: c.sessionId, remoteStartId: c.commandType === 'RemoteStart' ? 7 : null,
-          idTagHash: c.idTagHash, state: 'Queued' as const, expiresAt: c.expiresAt, dispatchedAt: null, matchedSessionId: null,
+          idTagHash: c.idTagHash, idTagHint: c.idTagHint, state: 'Queued' as const, expiresAt: c.expiresAt, dispatchedAt: null, matchedSessionId: null,
           rowVersion: 1, createdAt: now, updatedAt: now, payload: c.dispatchPayload,
         };
         this.rows.push(row);
@@ -37,7 +37,8 @@ class FakeCommands implements CommandRepository {
       findByIdempotencyKey: async (k: string) => this.rows.find((r) => r.requestIdempotencyKey === k) ?? null,
       findById: async (id: string) => this.rows.find((r) => r.id === id) ?? null,
       attemptsOf: async () => [],
-      listByStation: async (s: string) => this.rows.filter((r) => r.stationId === s),
+      list: async (f: { stationId?: string; state?: string }) =>
+        this.rows.filter((r) => (!f.stationId || r.stationId === f.stationId) && (!f.state || r.state === f.state)).reverse(),
       listQueuedForStation: async (s: string) => this.rows.filter((r) => r.stationId === s && r.state === 'Queued'),
       claim: async (id: string) => {
         const row = this.rows.find((r) => r.id === id)!;

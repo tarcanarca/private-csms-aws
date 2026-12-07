@@ -36,6 +36,7 @@ interface CommandRow {
   session_id: string | null;
   remote_start_id: number | null;
   id_tag_hash: string | null;
+  id_tag_hint: string | null;
   dispatch_payload: Record<string, unknown>;
   state: CommandState;
   expires_at: Date;
@@ -61,7 +62,7 @@ interface AttemptRow {
 }
 
 const COMMAND_COLUMNS = `id, request_idempotency_key, station_id, command_type, connector_id, evse_id, session_id,
-  remote_start_id, id_tag_hash, dispatch_payload, state, expires_at, dispatched_at, matched_session_id, row_version,
+  remote_start_id, id_tag_hash, id_tag_hint, dispatch_payload, state, expires_at, dispatched_at, matched_session_id, row_version,
   created_at, updated_at`;
 const ATTEMPT_COLUMNS = `id, command_id, connection_id, connection_epoch, gateway_instance_id, ocpp_message_id,
   claimed_at, sent_at, outcome, response_payload, responded_at`;
@@ -89,6 +90,7 @@ function toCommand(r: CommandRow): StoredCommand {
     sessionId: r.session_id,
     remoteStartId: r.remote_start_id,
     idTagHash: r.id_tag_hash,
+    idTagHint: r.id_tag_hint,
     state: r.state,
     expiresAt: r.expires_at.toISOString(),
     dispatchedAt: r.dispatched_at?.toISOString() ?? null,
@@ -169,10 +171,10 @@ export function commandTx(q: Queryable): CommandTx {
       const { rows } = await q.query<CommandRow>(
         `INSERT INTO operation.remote_command
            (request_idempotency_key, station_id, command_type, connector_id, evse_id, session_id, remote_start_id,
-            id_tag_hash, dispatch_payload, expires_at, created_at, updated_at)
+            id_tag_hash, id_tag_hint, dispatch_payload, expires_at, created_at, updated_at)
          VALUES ($1, $2, $3, $4, $5, $6,
                  COALESCE($7::integer, CASE WHEN $3 = 'RemoteStart' THEN nextval('operation.remote_start_id_seq')::integer END),
-                 $8, $9, $10, $11::timestamptz, $11::timestamptz)
+                 $8, $9, $10, $11, $12::timestamptz, $12::timestamptz)
          ON CONFLICT (request_idempotency_key) DO NOTHING
          RETURNING ${COMMAND_COLUMNS}`,
         [
@@ -184,6 +186,7 @@ export function commandTx(q: Queryable): CommandTx {
           command.sessionId,
           command.remoteStartId,
           command.idTagHash,
+          command.idTagHint,
           JSON.stringify(command.dispatchPayload),
           command.expiresAt,
           now,
@@ -216,11 +219,12 @@ export function commandTx(q: Queryable): CommandTx {
 
     findByIdempotencyKey: selectByKey,
 
-    async listByStation(stationId, state) {
+    async list(filter, limit) {
       const { rows } = await q.query<CommandRow>(
         `SELECT ${COMMAND_COLUMNS} FROM operation.remote_command
-         WHERE station_id = $1 AND ($2::text IS NULL OR state = $2) ORDER BY created_at, id`,
-        [stationId, state ?? null],
+         WHERE ($1::text IS NULL OR station_id = $1) AND ($2::text IS NULL OR state = $2)
+         ORDER BY created_at DESC, id DESC LIMIT $3`,
+        [filter.stationId ?? null, filter.state ?? null, limit],
       );
       return rows.map(toCommand);
     },

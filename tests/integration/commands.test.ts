@@ -56,6 +56,7 @@ describe('PgCommandRepository (ADR 0008)', () => {
     sessionId: null,
     remoteStartId: null,
     idTagHash: HASH,
+    idTagHint: '****1A2B',
     dispatchPayload: { idTag: RAW_TAG },
     expiresAt: at(120_000),
     ...over,

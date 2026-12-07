@@ -16,6 +16,8 @@ CREATE TABLE operation.remote_command (
     remote_start_id           integer,
     -- HMAC of the tag (see access.id_tag); the raw tag lives only in dispatch_payload.
     id_tag_hash               text CHECK (id_tag_hash ~ '^[0-9a-f]{64}$'),
+    -- Masked tag for operator views (not secret, not scrubbed).
+    id_tag_hint               text,
     -- Holds the raw idTag until the command is terminal, then '{}'. Never logged or published (ADR 0008 D5a).
     dispatch_payload          jsonb NOT NULL DEFAULT '{}'::jsonb,
     state                     text NOT NULL DEFAULT 'Queued' CHECK (state IN

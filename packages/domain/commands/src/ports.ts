@@ -14,6 +14,8 @@ export interface StoredCommand {
   remoteStartId: number | null;
   /** HMAC of the idTag (RemoteStart only). The raw tag lives only in the dispatch payload. */
   idTagHash: string | null;
+  /** Masked tag for operator views. Not secret and not scrubbed. */
+  idTagHint: string | null;
   state: CommandState;
   expiresAt: string;
   dispatchedAt: string | null;
@@ -49,6 +51,7 @@ export interface NewCommand {
   sessionId: string | null;
   remoteStartId: number | null;
   idTagHash: string | null;
+  idTagHint: string | null;
   /** Kept until the command is terminal, then scrubbed. Never logged or published. */
   dispatchPayload: Record<string, unknown>;
   expiresAt: string;
@@ -118,7 +121,8 @@ export interface CommandTx {
   insertCommand(command: NewCommand, now: string): Promise<{ command: StoredCommand; created: boolean }>;
   findById(id: string): Promise<StoredCommand | null>;
   findByIdempotencyKey(key: string): Promise<StoredCommand | null>;
-  listByStation(stationId: string, state?: CommandState): Promise<StoredCommand[]>;
+  /** Operator list, newest first, at most `limit` rows. */
+  list(filter: { stationId?: string; state?: CommandState }, limit: number): Promise<StoredCommand[]>;
   /** Queued and not expired, creation order. */
   listQueuedForStation(stationId: string, now: string): Promise<StoredCommand[]>;
   attemptsOf(commandId: string): Promise<StoredAttempt[]>;

@@ -7,7 +7,7 @@ import { createLogger } from '@csms/observability';
 import { insertStation, PgAccessRepository, PgCommandRepository, PgSessionReadRepository, PgStationRepository } from '@csms/persistence';
 import { afterAll, beforeAll, describe, expect, it } from 'vitest';
 import { createTestDatabase, type TestDatabase } from '../support/db.js';
-import { INTERNAL_TOKEN, TEST_PEPPER, operator, startControl } from '../support/stack.js';
+import { INTERNAL_TOKEN, OPERATOR_TOKEN, TEST_PEPPER, operator, startControl } from '../support/stack.js';
 
 // ADR 0008: remote start/stop commands against Control only (the gateway is simulated through the internal API).
 const RAW_TAG = 'RMTSECRET01';
@@ -307,9 +307,123 @@ describe('Remote commands in Control (ADR 0008)', () => {
     expect(outbox.toLowerCase()).not.toContain(RAW_TAG.toLowerCase());
     expect(logs.join('')).not.toContain(RAW_TAG);
     expect(JSON.stringify(await commands.getCommand(command.id))).not.toContain(RAW_TAG);
-    expect(JSON.stringify(await commands.listCommands(s.stationId))).not.toContain(RAW_TAG);
+    expect(JSON.stringify(await commands.listCommands({ stationId: s.stationId }))).not.toContain(RAW_TAG);
     expect(JSON.stringify(await (await internal('GET', `/internal/commands/${command.id}`)).json())).not.toContain(RAW_TAG);
     expect(JSON.stringify((await db.pool.query('SELECT * FROM operation.remote_command WHERE id = $1', [command.id])).rows)).not.toContain(RAW_TAG);
     expect(JSON.stringify((await db.pool.query('SELECT * FROM operation.command_attempt WHERE command_id = $1', [command.id])).rows)).not.toContain(RAW_TAG);
+  });
+  // ----- Operator HTTP API -----
+  const http = (method: string, path: string, body?: unknown, headers: Record<string, string> = {}) =>
+    fetch(control.url + path, {
+      method,
+      headers: { authorization: `Bearer ${OPERATOR_TOKEN}`, 'content-type': 'application/json', ...headers },
+      ...(body !== undefined && { body: typeof body === 'string' ? body : JSON.stringify(body) }),
+    });
+  const startReq = (stationId: string, key: string | null, body: unknown) =>
+    http('POST', `/api/v1/stations/${stationId}/commands/remote-start`, body, key === null ? {} : { 'idempotency-key': key });
+  const stopReq = (sessionId: string, key: string | null, body?: unknown) =>
+    http('POST', `/api/v1/sessions/${sessionId}/remote-stop`, body ?? '', key === null ? {} : { 'idempotency-key': key });
+  interface View { id: string; state: string; idTagHint: string | null; attempts: unknown[]; commandType: string; stationId: string; sessionId: string | null }
+
+  it('operator HTTP: remote start end to end, replay, hint after terminal, no raw tag in GET', async () => {
+    const s = await station();
+    const key = `op-${randomUUID()}`;
+    const res = await startReq(s.stationId, key, { idTag: RAW_TAG, connectorId: 1 });
+    expect(res.status).toBe(201);
+    const created = (await res.json()) as View;
+    expect(created).toMatchObject({ state: 'Queued', commandType: 'RemoteStart', stationId: s.stationId, idTagHint: '****ET01' });
+    const replay = await startReq(s.stationId, key, { idTag: RAW_TAG, connectorId: 1 });
+    expect(replay.status).toBe(200);
+    expect(((await replay.json()) as View).id).toBe(created.id);
+    const claimed = await claim(created.id, s);
+    await outcome(claimed, 'Accepted', s);
+    const mid = await http('GET', `/api/v1/commands/${created.id}`);
+    expect(mid.status).toBe(200);
+    const midBody = await mid.text();
+    expect(midBody).not.toContain(RAW_TAG);
+    expect(JSON.parse(midBody)).toMatchObject({ state: 'Acknowledged', idTagHint: '****ET01' });
+    expect((JSON.parse(midBody) as View).attempts).toHaveLength(1);
+    await startTx16(s);
+    const doneText = await (await http('GET', `/api/v1/commands/${created.id}`)).text();
+    expect(doneText).not.toContain(RAW_TAG);
+    expect(JSON.parse(doneText)).toMatchObject({ state: 'Completed', idTagHint: '****ET01' });
+    expect((JSON.parse(doneText) as View).sessionId).toBe(await sessionId(s.stationId));
+    const listText = await (await http('GET', `/api/v1/commands?stationId=${s.stationId}`)).text();
+    expect(listText).not.toContain(RAW_TAG);
+    expect(JSON.stringify((await db.pool.query('SELECT id_tag_hint FROM operation.remote_command WHERE id = $1', [created.id])).rows)).toContain('****ET01');
+  });
+
+  it('operator HTTP: remote stop end to end with an empty JSON body, replay, and 409 when not active', async () => {
+    const s = await station();
+    const txId = await startTx16(s);
+    const sid = await sessionId(s.stationId);
+    const key = `op-${randomUUID()}`;
+    const res = await stopReq(sid, key);
+    expect(res.status).toBe(201);
+    const created = (await res.json()) as View;
+    expect(created).toMatchObject({ commandType: 'RemoteStop', state: 'Queued', sessionId: sid });
+    const again = await stopReq(sid, key, {});
+    expect(again.status).toBe(200);
+    expect(((await again.json()) as View).id).toBe(created.id);
+    const claimed = await claim(created.id, s);
+    expect(claimed).toMatchObject({ commandType: 'RemoteStop', transactionId: String(txId) });
+    await outcome(claimed, 'Accepted', s);
+    await stopTx16(s, txId);
+    expect(((await (await http('GET', `/api/v1/commands/${created.id}`)).json()) as View).state).toBe('Completed');
+    expect((await stopReq(sid, `op-${randomUUID()}`)).status).toBe(409);
+    expect((await stopReq(randomUUID(), `op-${randomUUID()}`)).status).toBe(404);
+  });
+
+  it('operator HTTP: idempotency conflicts, missing header, scoping per station, unknown targets', async () => {
+    const s = await station();
+    const s2 = await station();
+    const key = `op-${randomUUID()}`;
+    const first = (await (await startReq(s.stationId, key, { idTag: RAW_TAG, connectorId: 1 })).json()) as View;
+    expect((await startReq(s.stationId, key, { idTag: RAW_TAG, connectorId: 2 })).status).toBe(422);
+    const diffTag = await startReq(s.stationId, key, { idTag: OTHER_TAG, connectorId: 1 });
+    expect(diffTag.status).toBe(422);
+    expect(((await diffTag.json()) as { error: { code: string } }).error.code).toBe('idempotency_key_conflict');
+    expect((await startReq(s.stationId, null, { idTag: RAW_TAG })).status).toBe(400);
+    expect((await startReq(s.stationId, 'x'.repeat(201), { idTag: RAW_TAG })).status).toBe(400);
+    expect((await stopReq(randomUUID(), null)).status).toBe(400);
+    const other = await startReq(s2.stationId, key, { idTag: RAW_TAG, connectorId: 1 });
+    expect(other.status).toBe(201);
+    expect(((await other.json()) as View).id).not.toBe(first.id);
+    expect((await startReq('NO-SUCH-STATION', key, { idTag: RAW_TAG })).status).toBe(404);
+    const unknownTag = await startReq(s.stationId, `op-${randomUUID()}`, { idTag: 'NEVERENROLLED1' });
+    expect(unknownTag.status).toBe(422);
+    expect(((await unknownTag.json()) as { error: { code: string } }).error.code).toBe('tag_not_eligible');
+    expect((await http('GET', `/api/v1/commands/${randomUUID()}`)).status).toBe(404);
+    expect((await http('GET', '/api/v1/commands/not-a-uuid')).status).toBe(400);
+  });
+
+  it('operator HTTP: list filters by station and state, newest first, validates state', async () => {
+    const s = await station();
+    const a = (await (await startReq(s.stationId, `op-${randomUUID()}`, { idTag: RAW_TAG, connectorId: 1 })).json()) as View;
+    const b = (await (await startReq(s.stationId, `op-${randomUUID()}`, { idTag: RAW_TAG, connectorId: 2 })).json()) as View;
+    await claim(b.id, s);
+    const list = async (q: string) => ((await (await http('GET', `/api/v1/commands?${q}`)).json()) as { items: View[] }).items;
+    expect((await list(`stationId=${s.stationId}`)).map((c) => c.id)).toEqual([b.id, a.id]);
+    expect((await list(`stationId=${s.stationId}&state=Queued`)).map((c) => c.id)).toEqual([a.id]);
+    expect((await list(`stationId=${s.stationId}&state=Dispatched`)).map((c) => c.id)).toEqual([b.id]);
+    expect((await list(`state=Dispatched`)).map((c) => c.id)).toContain(b.id);
+    expect(await list(`stationId=${s.stationId}&state=Expired`)).toEqual([]);
+    expect((await http('GET', '/api/v1/commands?state=Bogus')).status).toBe(400);
+  });
+
+  it('sweep and operator routes require auth and accept an empty application/json body', async () => {
+    expect((await fetch(control.url + '/api/v1/commands')).status).toBe(401);
+    const res = await fetch(control.url + '/internal/commands/sweep', {
+      method: 'POST',
+      headers: { authorization: `Bearer ${INTERNAL_TOKEN}`, 'content-type': 'application/json' },
+      body: '',
+    });
+    expect(res.status).toBe(200);
+    const bad = await fetch(control.url + '/internal/commands/sweep', {
+      method: 'POST',
+      headers: { authorization: `Bearer ${INTERNAL_TOKEN}`, 'content-type': 'application/json' },
+      body: '{not json',
+    });
+    expect(bad.status).toBe(400);
   });
 });

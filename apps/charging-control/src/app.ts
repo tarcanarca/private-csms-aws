@@ -4,11 +4,14 @@ import {
   AuthorizeRequestSchema,
   BootRequestSchema,
   ClaimCommandRequestSchema,
+  CommandStateSchema,
   ConnectivityEventSchema,
   CreateDriverRequestSchema,
   CreateStationRequestSchema,
   EnrolTagRequestSchema,
   InboundEventEnvelopeSchema,
+  RemoteStartRequestSchema,
+  RemoteStopRequestSchema,
   StartTransactionRequestSchema,
   StationIdSchema,
   TransactionEventStartedRequestSchema,
@@ -101,6 +104,13 @@ export function buildApp(deps: {
     logController: new LogController({ disableRequestLogging: (req) => req.url === '/healthz' }),
   });
 
+  // An empty body with content-type: application/json is `{}` (sweep and remote-stop have no required fields).
+  // Anything else goes through Fastify's own parser, which keeps the strict JSON and prototype-poisoning handling.
+  const strictJson = app.getDefaultJsonParser('error', 'error');
+  app.addContentTypeParser('application/json', { parseAs: 'string' }, (req, body, done) => {
+    if (body === '') return done(null, {});
+    strictJson(req, body as string, done);
+  });
   app.addHook('onRequest', async (req, reply) => {
     const path = req.url.split('?')[0] ?? '';
     const expected = path.startsWith('/internal/')
@@ -330,5 +340,38 @@ export function buildApp(deps: {
     return { items };
   });
 
+  // Remote commands (ADR 0008). The idempotency key is scoped per target so equal keys on different targets do not collide.
+  const idempotencyKey = z.string().min(1).max(200);
+  const keyHeader = (req: { headers: Record<string, unknown> }) =>
+    z.object({ 'idempotency-key': idempotencyKey }).parse(req.headers)['idempotency-key'];
+  app.post('/api/v1/stations/:stationId/commands/remote-start', async (req, reply) => {
+    const { stationId } = z.object({ stationId: StationIdSchema }).parse(req.params);
+    const key = keyHeader(req);
+    const body = RemoteStartRequestSchema.parse(req.body);
+    const { command, created } = await commands.createRemoteStart(stationId, `start:${stationId}:${key}`, body);
+    return reply.code(created ? 201 : 200).send(command);
+  });
+  app.post('/api/v1/sessions/:id/remote-stop', async (req, reply) => {
+    const { id } = idParam.parse(req.params);
+    const key = keyHeader(req);
+    const body = RemoteStopRequestSchema.parse(req.body ?? {});
+    const { command, created } = await commands.createRemoteStop(id, `stop:${id}:${key}`, body);
+    return reply.code(created ? 201 : 200).send(command);
+  });
+  app.get('/api/v1/commands/:id', async (req, reply) => {
+    const { id } = idParam.parse(req.params);
+    const c = await commands.getCommand(id);
+    if (!c) return reply.code(404).send(notFound('Command'));
+    return c;
+  });
+  app.get('/api/v1/commands', async (req) => {
+    const q = z.object({ stationId: StationIdSchema.optional(), state: CommandStateSchema.optional() }).parse(req.query);
+    return {
+      items: await commands.listCommands({
+        ...(q.stationId !== undefined && { stationId: q.stationId }),
+        ...(q.state !== undefined && { state: q.state }),
+      }),
+    };
+  });
   return app;
 }
