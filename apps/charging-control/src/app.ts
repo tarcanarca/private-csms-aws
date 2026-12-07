@@ -48,6 +48,7 @@ import {
   SessionNotActiveError,
   StartAlreadyPendingError,
   TagNotEligibleError,
+  UnsupportedTargetError,
 } from './command-service.js';
 import { InboundEventService } from './inbound-event-service.js';
 import { SessionQueryService } from './session-query-service.js';
@@ -146,6 +147,9 @@ export function buildApp(deps: {
     }
     if (err instanceof TagNotEligibleError) {
       return reply.code(422).send({ error: { code: 'tag_not_eligible', message: err.message } });
+    }
+    if (err instanceof UnsupportedTargetError) {
+      return reply.code(422).send({ error: { code: 'unsupported_target', message: err.message } });
     }
     if (err instanceof ConflictingIdempotencyKeyError) {
       return reply.code(422).send({ error: { code: 'idempotency_key_conflict', message: err.message } });

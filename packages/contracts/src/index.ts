@@ -282,15 +282,18 @@ export const COMMAND_TTL_DEFAULT_SECONDS = 120;
 /** Operator: POST /api/v1/stations/:stationId/commands/remote-start. Header `Idempotency-Key` is required. */
 export const RemoteStartRequestSchema = z.object({
   connectorId: z.number().int().min(1).optional(),
+  /** OCPP 2.0.1 stations only (RequestStartTransaction.evseId). Rejected for 1.6 stations, which have no EVSE concept on the wire. */
+  evseId: z.number().int().min(1).optional(),
   /** Raw tag. Checked against an active enrolled tag, kept only until the command is terminal (ADR 0008 D5a). */
   idTag: IdTagSchema,
   ttlSeconds: z.number().int().min(COMMAND_TTL_MIN_SECONDS).max(COMMAND_TTL_MAX_SECONDS).optional(),
-});
+  // Strict: a field the API does not know is a 400, never silently stripped (an unknown evseId was once dropped this way).
+}).strict();
 export type RemoteStartRequest = z.infer<typeof RemoteStartRequestSchema>;
 /** Operator: POST /api/v1/sessions/:id/remote-stop. Header `Idempotency-Key` is required. */
 export const RemoteStopRequestSchema = z.object({
   ttlSeconds: z.number().int().min(COMMAND_TTL_MIN_SECONDS).max(COMMAND_TTL_MAX_SECONDS).optional(),
-});
+}).strict();
 export type RemoteStopRequest = z.infer<typeof RemoteStopRequestSchema>;
 
 export const CommandAttemptViewSchema = z.object({

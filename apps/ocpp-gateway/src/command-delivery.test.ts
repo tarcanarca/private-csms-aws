@@ -16,7 +16,7 @@ const RAW_TAG = 'SECRETTAG0123';
 const NOW = new Date('2030-01-01T00:00:00.000Z');
 
 const startCmd = (o: Partial<ClaimedCommand> = {}): ClaimedCommand => ({
-  commandId: COMMAND, attemptId: ATTEMPT, stationId: 'CS-1', commandType: 'RemoteStart', connectorId: 1, evseId: 1,
+  commandId: COMMAND, attemptId: ATTEMPT, stationId: 'CS-1', commandType: 'RemoteStart', connectorId: 1, evseId: null,
   transactionId: null, idTag: RAW_TAG, remoteStartId: 5, ...o,
 });
 
@@ -36,7 +36,7 @@ function setup(opts: { protocol?: Subprotocol; epoch?: number | null; claim?: ()
     },
   };
   const control = {
-    claimCommand: vi.fn(opts.claim ?? (async (): Promise<ClaimResult> => ({ kind: 'claimed', command: startCmd() }))),
+    claimCommand: vi.fn(opts.claim ?? (async (): Promise<ClaimResult> => ({ kind: 'claimed', command: startCmd(opts.protocol === 'ocpp2.0.1' ? { evseId: 1 } : {}) }))),
     listQueuedCommands: vi.fn(async () => []),
   } as unknown as ControlPort & { claimCommand: ReturnType<typeof vi.fn>; listQueuedCommands: ReturnType<typeof vi.fn> };
   const publisher = { publish: vi.fn(opts.publish ?? (async () => undefined)) };

@@ -31,6 +31,13 @@ export class TagNotEligibleError extends Error {
     this.name = 'TagNotEligibleError';
   }
 }
+/** The request names a target the station's OCPP version cannot express (evseId on a 1.6 station). 422. */
+export class UnsupportedTargetError extends Error {
+  constructor(message: string) {
+    super(message);
+    this.name = 'UnsupportedTargetError';
+  }
+}
 /** The Idempotency-Key was already used for a different request. 422. */
 export class ConflictingIdempotencyKeyError extends Error {
   constructor() {
@@ -79,14 +86,19 @@ export class CommandService {
   ) {}
 
   /**
-   * Idempotent on `idempotencyKey`. A replay is compared with the persisted fields (station, type, connector,
+   * Idempotent on `idempotencyKey`. A replay is compared with the persisted fields (station, type, connector, EVSE,
    * tag hash), not with the TTL: the TTL is relative to the first request.
    */
   async createRemoteStart(stationId: string, idempotencyKey: string, req: RemoteStartRequest): Promise<CommandResult> {
-    if (!(await this.stations.getStation(stationId))) throw new NotFoundError('Station');
+    const station = await this.stations.getStation(stationId);
+    if (!station) throw new NotFoundError('Station');
+    if (req.evseId !== undefined && station.protocolVersion === '1.6') {
+      throw new UnsupportedTargetError('evseId is not supported for OCPP 1.6 stations; use connectorId');
+    }
     const tag = await this.access.resolveTag(req.idTag);
     const same = (c: StoredCommand) =>
-      c.commandType === 'RemoteStart' && c.stationId === stationId && c.connectorId === (req.connectorId ?? null) && c.idTagHash === tag.hash;
+      c.commandType === 'RemoteStart' && c.stationId === stationId && c.connectorId === (req.connectorId ?? null) &&
+      c.evseId === (req.evseId ?? null) && c.idTagHash === tag.hash;
     const replay = await this.replay(idempotencyKey, same);
     if (replay) return replay;
     if (tag.status !== 'Accepted') throw new TagNotEligibleError();
@@ -106,7 +118,7 @@ export class CommandService {
           stationId,
           commandType: 'RemoteStart',
           connectorId: req.connectorId ?? null,
-          evseId: null,
+          evseId: req.evseId ?? null,
           sessionId: null,
           remoteStartId: null,
           idTagHash: tag.hash,

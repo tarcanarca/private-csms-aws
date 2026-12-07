@@ -28,6 +28,8 @@ export function actionFor(commandType: CommandType): string {
 export function toRemoteStartTransaction(command: ClaimedCommand): RemoteStartTransactionRequest16 {
   if (command.commandType !== 'RemoteStart') throw new OutboundPayloadError('Command is not a RemoteStart');
   if (command.idTag === null) throw new OutboundPayloadError('RemoteStart command has no idTag');
+  // RemoteStartTransaction has no EVSE field. Refuse instead of silently dropping the operator's target.
+  if (command.evseId !== null) throw new OutboundPayloadError('RemoteStartTransaction cannot carry an evseId');
   const payload: RemoteStartTransactionRequest16 = { idTag: command.idTag };
   if (command.connectorId !== null) payload.connectorId = command.connectorId;
   validateRemoteStartRequest(payload);

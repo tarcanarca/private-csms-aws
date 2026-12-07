@@ -33,6 +33,9 @@ describe('1.6 outbound adapters', () => {
   it('RemoteStart without connector omits connectorId', () => {
     expect(toRemoteStartTransaction(start())).toEqual({ idTag: 'TAG-SECRET-1' });
   });
+  it('RemoteStart with an evseId is refused, not silently sent without it', () => {
+    expect(() => toRemoteStartTransaction(start({ evseId: 1 }))).toThrow(OutboundPayloadError);
+  });
   it('RemoteStart with connector', () => {
     expect(toRemoteStartTransaction(start({ connectorId: 2 }))).toEqual({ idTag: 'TAG-SECRET-1', connectorId: 2 });
   });

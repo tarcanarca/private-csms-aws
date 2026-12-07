@@ -11,6 +11,7 @@ import {
   SessionNotActiveError,
   StartAlreadyPendingError,
   TagNotEligibleError,
+  UnsupportedTargetError,
 } from './command-service.js';
 
 const NOW = new Date('2030-01-01T00:00:00.000Z');
@@ -78,14 +79,14 @@ const session = (over: Partial<StoredSession> = {}): StoredSession => ({
   ...over,
 });
 
-function setup(opts: { tag?: { blocked: boolean; driverActive: boolean } | null; station?: boolean; session?: StoredSession | null } = {}) {
+function setup(opts: { protocolVersion?: '1.6' | '2.0.1' | null; tag?: { blocked: boolean; driverActive: boolean } | null; station?: boolean; session?: StoredSession | null } = {}) {
   const repo = new FakeCommands();
   const logs: unknown[] = [];
   const log = { info: (o: unknown) => void logs.push(o), warn: (o: unknown) => void logs.push(o) };
   const service = new CommandService(
     repo,
     new AccessService(accessRepo(opts.tag === undefined ? { blocked: false, driverActive: true } : opts.tag), new IdTagHasher('p'.repeat(32))),
-    { getStation: async () => (opts.station === false ? null : ({ stationId: 'CP1' } as never)) },
+    { getStation: async () => (opts.station === false ? null : ({ stationId: 'CP1', protocolVersion: opts.protocolVersion ?? null } as never)) },
     { getSession: async () => (opts.session === undefined ? session() : opts.session) },
     undefined,
     log,
@@ -104,6 +105,19 @@ describe('CommandService.createRemoteStart', () => {
     expect(repo.rows[0]!.idTagHash).toMatch(/^[0-9a-f]{64}$/);
     expect(JSON.stringify(command)).not.toContain(RAW);
     expect(JSON.stringify(logs)).not.toContain(RAW);
+  });
+  it('persists the requested evseId (2.0.1 or not yet booted) and returns it in the view', async () => {
+    for (const protocolVersion of ['2.0.1', null] as const) {
+      const { repo, service } = setup({ protocolVersion });
+      const { command } = await service.createRemoteStart('CP1', 'k', { idTag: RAW, evseId: 2 });
+      expect(repo.rows[0]!.evseId).toBe(2);
+      expect(command).toMatchObject({ evseId: 2 });
+    }
+  });
+  it('refuses an evseId for a 1.6 station instead of dropping it, and stores nothing', async () => {
+    const { repo, service } = setup({ protocolVersion: '1.6' });
+    await expect(service.createRemoteStart('CP1', 'k', { idTag: RAW, evseId: 1 })).rejects.toBeInstanceOf(UnsupportedTargetError);
+    expect(repo.rows).toHaveLength(0);
   });
   it('default TTL is 120 s and an explicit TTL is honoured', async () => {
     const { repo, service } = setup();
@@ -133,6 +147,7 @@ describe('CommandService.createRemoteStart', () => {
     await service.createRemoteStart('CP1', 'k', { idTag: RAW, connectorId: 1 });
     await expect(service.createRemoteStart('CP1', 'k', { idTag: 'OTHER', connectorId: 1 })).rejects.toBeInstanceOf(ConflictingIdempotencyKeyError);
     await expect(service.createRemoteStart('CP1', 'k', { idTag: RAW, connectorId: 2 })).rejects.toBeInstanceOf(ConflictingIdempotencyKeyError);
+    await expect(service.createRemoteStart('CP1', 'k', { idTag: RAW, connectorId: 1, evseId: 1 })).rejects.toBeInstanceOf(ConflictingIdempotencyKeyError);
     await expect(service.createRemoteStop(session().id, 'k', {})).rejects.toBeInstanceOf(ConflictingIdempotencyKeyError);
   });
 });
