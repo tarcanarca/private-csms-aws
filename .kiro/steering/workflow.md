@@ -36,3 +36,12 @@ Condensed copy of section 9 of [DELIVERY](../../docs/DELIVERY.md), which is the 
 ## Pull request description
 
 List unverified statements as assumptions in the PR description, together with the verification performed.
+
+Use the repository template [`.github/pull_request_template.md`](../../.github/pull_request_template.md) for every pull request and fill in every section (the web UI applies it; with `gh pr create --body-file`, start from its content):
+
+- **Summary**, **Impacted functionality** (one bullet per observable behaviour, so the reviewer can verify by hand), **Regression risk**, **How to try it locally**.
+- **Test coverage**: one table row per behaviour change (file and test name, layer: unit, integration, protocol, reliability or parity), plus **Not covered**.
+- **Infrastructure**: tick each area changed (Terraform, `infrastructure/config`, local tools, SQL migrations, CI, IAM or secrets). For each, give the dev apply status (not applied, planned, applied), a rollback note and the E1 parity test. For migrations, state what happens to existing data and whether the change is backward compatible with the running version.
+- **Checklist**: W2 verification, W4 ADR, R1 reliability doc and R1 reliability tests (every changed RELIABILITY row has a listed test or a stated reason), W5 rule copies, assumptions, W3 human review.
+- When the PR is stacked on another PR, say so in the Summary and name the base branch.
+- If the template changes, update this section in the same pull request.
