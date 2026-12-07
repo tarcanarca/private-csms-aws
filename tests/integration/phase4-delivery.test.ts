@@ -185,7 +185,7 @@ describe('Phase 4 gate: delivery of remote commands (ADR 0008)', () => {
       headers: { authorization: `Bearer ${OPERATOR_TOKEN}`, 'content-type': 'application/json', 'idempotency-key': randomUUID() },
       ...(body !== undefined && { body: JSON.stringify(body) }),
     });
-  async function createStart(stationId: string, extra: { ttlSeconds?: number } = {}): Promise<string> {
+  async function createStart(stationId: string, extra: { ttlSeconds?: number; idTag?: string } = {}): Promise<string> {
     const res = await http('POST', `/api/v1/stations/${stationId}/commands/remote-start`, { idTag: TAG, connectorId: 1, ...extra });
     expect(res.status).toBe(201);
     return ((await res.json()) as { id: string }).id;
@@ -472,7 +472,7 @@ describe('Phase 4 gate: delivery of remote commands (ADR 0008)', () => {
       it('a command past its TTL is never sent: not claimed on reconnect, Expired by the sweep, still not sent afterwards', async () => {
         const s = await newStation();
         const expired = await createStart(s.stationId, { ttlSeconds: 30 });
-        const fresh = await createStart(s.stationId);
+        const fresh = await createStart(s.stationId, { idTag: OTHER_TAG }); // one live start per station and tag
         await db.pool.query("UPDATE operation.remote_command SET expires_at = now() - interval '1 minute' WHERE id = $1", [expired]);
         // Before the sweep: the expired command is still Queued but the claim refuses it; the backlog continues with the fresh one.
         const conn = await connect(proto, gwB, ids.b, s, { boot: false });

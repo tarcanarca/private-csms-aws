@@ -113,8 +113,33 @@ describe('GatewayOwnership', () => {
     });
     t.own.onConnected(t.ctx);
     await vi.waitFor(() => expect(t.lease.register).toHaveBeenCalledTimes(2));
+    await vi.waitFor(() => expect(t.delivery.deliverQueued).toHaveBeenCalledTimes(2)); // connect + after the re-register
     await sleep(60);
+    expect(t.delivery.deliverQueued).toHaveBeenCalledTimes(2);
     expect(t.ctx.close).not.toHaveBeenCalled();
+    t.own.onClosed('CP1', 'conn-1');
+  });
+  it('renew throws twice, then succeeds: queued commands are listed once more', async () => {
+    let n = 0;
+    const t = setup({
+      lease: {
+        renew: vi.fn(async (): Promise<RenewResult> => {
+          if (++n <= 2) throw new Error('down');
+          return 'ok';
+        }),
+      },
+    });
+    t.own.onConnected(t.ctx);
+    await vi.waitFor(() => expect(t.delivery.deliverQueued).toHaveBeenCalledTimes(2));
+    await sleep(80);
+    expect(t.delivery.deliverQueued).toHaveBeenCalledTimes(2);
+    t.own.onClosed('CP1', 'conn-1');
+  });
+  it('steady-state renews never list queued commands again', async () => {
+    const t = setup();
+    t.own.onConnected(t.ctx);
+    await vi.waitFor(() => expect((t.lease.renew as ReturnType<typeof vi.fn>).mock.calls.length).toBeGreaterThanOrEqual(3));
+    expect(t.delivery.deliverQueued).toHaveBeenCalledTimes(1);
     t.own.onClosed('CP1', 'conn-1');
   });
 

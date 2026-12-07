@@ -29,6 +29,11 @@ aws_cli() {
 }
 
 log() { printf '[%s] %s\n' "$(date +%H:%M:%S)" "$*"; }
+# A warning that is also an annotation in GitHub Actions.
+warn() {
+  log "WARNING: $*" >&2
+  [[ -n "${GITHUB_ACTIONS:-}" ]] && printf '::warning::%s\n' "$*" || true
+}
 die() { log "ERROR: $*" >&2; exit 1; }
 
 parse_args() {
@@ -82,6 +87,9 @@ coordinator_provisioned() {
     --query 'services[?status==`ACTIVE`] | [0].serviceName' --output text 2>&1)"; then
     [[ "$out" == "$COORDINATOR" ]]
   elif grep -q AccessDenied <<<"$out"; then
+    # TODO: remove this branch after the first Terraform apply of Phase 4 (docs/ENVIRONMENTS.md, section 8.1 checklist).
+    # Left in place it would hide a real permission problem on the coordinator service as "not provisioned".
+    warn "ecs:DescribeServices on service $COORDINATOR (cluster $ECS_CLUSTER) was denied; treated as 'not provisioned'. If Phase 4 is applied, this is a permissions error."
     return 1
   else
     die "cannot check service $COORDINATOR: $out"
@@ -89,7 +97,8 @@ coordinator_provisioned() {
 }
 wait_ecs_stable() {
   local services="$ECS_SERVICES"
-  coordinator_provisioned && services="$services $COORDINATOR"
+  # SKIP_COORDINATOR is set by deploy-dev.sh when it left the coordinator untouched (no image for the tag).
+  [[ "${SKIP_COORDINATOR:-}" != true ]] && coordinator_provisioned && services="$services $COORDINATOR"
   # shellcheck disable=SC2086
   aws_cli ecs wait services-stable --cluster "$ECS_CLUSTER" --services $services
 }

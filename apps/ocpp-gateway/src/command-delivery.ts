@@ -61,9 +61,9 @@ const CALL_ERROR_CODE = /^[A-Za-z]{1,40}$/;
  * - Every claimed command ends in exactly one published outcome, unless the publish itself keeps failing; then the
  *   stale-dispatch sweep in Control moves the command from Dispatched to Indeterminate.
  *
- * Where `markSent` would plug in: there is no Control API to mark an attempt as sent yet. It belongs in
- * `sendClaimed`, right after `connection.send(frame)` returns, as a best-effort call that must not delay the wait
- * for the response.
+ * "Sent at most once" comes from the conditional Queued -> Dispatched claim in Control, not from a sent marker.
+ * `sent_at` is not set in Phase 4 and there is no Control API for it. A failed write (socket not open at send time)
+ * is a definite `CallError` with detail `not_sent`; only a loss after a successful write is `ConnectionLost`.
  */
 export class CommandDelivery {
   private readonly clock: () => Date;
@@ -169,13 +169,19 @@ export class CommandDelivery {
 
     // Register before writing, so a fast response cannot arrive first.
     const pending = connection.pendingCalls.register(ocppMessageId, this.opts.commandResponseTimeoutMs);
+    let notSent = false;
     try {
       connection.send(frame);
     } catch {
+      // The socket was not open (or refused the write), so the CALL was provably not written. Clear the pending
+      // entry and its timer, and report a definite outcome instead of an ambiguous one.
+      notSent = true;
       connection.pendingCalls.failOne(ocppMessageId);
     }
     const settled = await pending;
-    const { outcome, detail } = mapOutcome(settled, command.commandType, proto.parseResponse);
+    const { outcome, detail } = notSent
+      ? { outcome: 'CallError' as const, detail: 'not_sent' }
+      : mapOutcome(settled, command.commandType, proto.parseResponse);
     log.info({ attemptId, outcome }, 'command outcome');
     await publish(outcome, detail);
     return { delivered: true, commandId, attemptId, outcome };

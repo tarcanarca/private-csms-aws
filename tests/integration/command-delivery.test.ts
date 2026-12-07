@@ -12,6 +12,7 @@ import { INTERNAL_TOKEN, operator, sqsPublisher, startControl, startGateway } fr
 // ADR 0008: Control-side claim + gateway delivery to a simulated charger + CommandOutcome on the inbound queue.
 // No Redis and no Coordinator yet: the test supplies the epoch (read from Control's state) and triggers delivery.
 const TAG = 'DELIVERTAG01';
+const TAG2 = 'DELIVERTAG02'; // a second tag: one live start per station and tag (review finding 3)
 const RESPONSE_TIMEOUT_MS = 800; // production default is 30 s (COMMAND_RESPONSE_TIMEOUT_MS)
 
 describe('Command delivery to a connected station (ADR 0008)', () => {
@@ -38,6 +39,7 @@ describe('Command delivery to a connected station (ADR 0008)', () => {
     op = operator(control.url);
     const d = (await (await op.call('POST', '/api/v1/drivers', { displayName: 'Delivery' })).json()) as { id: string };
     expect((await op.call('POST', `/api/v1/drivers/${d.id}/tags`, { idTag: TAG })).status).toBe(201);
+    expect((await op.call('POST', `/api/v1/drivers/${d.id}/tags`, { idTag: TAG2 })).status).toBe(201);
   });
   afterAll(async () => {
     await gw.server.stop();
@@ -59,11 +61,11 @@ describe('Command delivery to a connected station (ADR 0008)', () => {
   const epochOf = async (stationId: string) =>
     Number(((await db.pool.query('SELECT connection_epoch AS e FROM station.station WHERE station_id = $1', [stationId])).rows[0] as { e: string }).e);
 
-  async function remoteStart(stationId: string): Promise<string> {
+  async function remoteStart(stationId: string, idTag = TAG): Promise<string> {
     const res = await fetch(`${control.url}/api/v1/stations/${stationId}/commands/remote-start`, {
       method: 'POST',
       headers: { authorization: 'Bearer test-operator-token', 'content-type': 'application/json', 'idempotency-key': randomUUID() },
-      body: JSON.stringify({ idTag: TAG, connectorId: 1 }),
+      body: JSON.stringify({ idTag, connectorId: 1 }),
     });
     expect(res.status).toBe(201);
     return ((await res.json()) as { id: string }).id;
@@ -144,7 +146,7 @@ describe('Command delivery to a connected station (ADR 0008)', () => {
   it('deliverQueued sends a Queued backlog in creation order', async () => {
     const { stationId, c } = await connect('ocpp1.6');
     const first = await remoteStart(stationId);
-    const second = await remoteStart(stationId);
+    const second = await remoteStart(stationId, TAG2);
     const done = delivery.deliverQueued(stationId);
     for (const id of [first, second]) {
       const frame = await c.next();

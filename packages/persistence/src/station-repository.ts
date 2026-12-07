@@ -196,6 +196,13 @@ export async function upsertStation(
  * The row lock taken by the UPDATE conflicts with the FOR SHARE lock of a command claim, so a bump and a claim
  * serialize.
  */
+/**
+ * Known limitation (ADR 0008, review finding 10): whether a `connected` report is stale is decided by comparing the
+ * gateway-reported `at` with `connectivity_changed_at`, so it depends on gateway clocks. With gateway B's clock behind
+ * gateway A's by more than the failover time, B's report is answered `superseded`. Behaviour is deliberately unchanged
+ * here. The fencing guarantee does not rest on this comparison: the claim compares the connection id and epoch under a
+ * row lock, so a stale owner is still fenced. Skew can only pick the wrong owner, not let two owners claim.
+ */
 export async function applyConnectivity(
   q: Queryable,
   stationId: string,

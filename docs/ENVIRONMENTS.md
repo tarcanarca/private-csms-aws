@@ -130,6 +130,9 @@ Defined in `environments/dev/main.tf` (`module "coordinator"`), not applied.
   4. If the tasks already failed, `aws ecs update-service --cluster csms-dev --service command-reconciliation-coordinator --force-new-deployment`.
   Rotating the password repeats steps 2 to 4.
 - **First deploy.** Add `coordinator_image = ".../command-reconciliation-coordinator:<sha7>"` to `terraform.tfvars`. The image must already be in ECR, so apply the ECR repository first (`terraform apply -target=aws_ecr_repository.app`), merge or re-run `ci` `publish` so the image is pushed, then apply the rest. See [DELIVERY](DELIVERY.md) section 3.
+- **First apply order.** `coordinator_image` is a required Terraform variable and no image exists before the first publish. Publish the image (after the ECR repository exists) before applying the ECS service, or the task cannot start.
+- **`REDIS_URL` is required.** The coordinator refuses to start without it; there is no degraded mode without the job consumer.
+- **Checklist after the first apply:** remove the `AccessDenied` branches in `.github/workflows/ci.yml` (`publish`, existence check) and `scripts/lib/dev-common.sh` (`coordinator_provisioned`). Each use emits a `::warning::` or a `WARNING` log line until then, because they also hide a real permissions error.
 
 ## 9. Configuration parity (rule E1)
 

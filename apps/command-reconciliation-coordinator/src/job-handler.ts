@@ -2,6 +2,7 @@ import type { HandleResult, MessageMeta, Lease, WakeupMessage } from '@csms/mess
 import type { Logger } from '@csms/observability';
 import type { ControlClient } from './control-client.js';
 import { CommandWorkMessageSchema } from './outbox-publisher.js';
+const NO_LISTENER_WARN_MS = 60_000;
 export interface LeaseReader {
   read(stationId: string): Promise<Lease | null>;
 }
@@ -13,6 +14,8 @@ export interface JobHandlerDeps {
   leases: LeaseReader;
   wakeups: WakeupSender;
   logger: Logger;
+  /** Clock, for tests. */
+  now?: () => number;
 }
 /**
  * One command-work job: make sure the gateway that owns the station knows about a Queued command.
@@ -29,6 +32,9 @@ export interface JobHandlerDeps {
  */
 export function createJobHandler(deps: JobHandlerDeps) {
   const { control, leases, wakeups, logger } = deps;
+  const now = deps.now ?? Date.now;
+  /** commandId -> last time the no-listener warning was logged (bounded; a job is received at most maxReceiveCount times). */
+  const lastNoListenerWarn = new Map<string, number>();
   return async (body: string, meta: MessageMeta): Promise<HandleResult> => {
     let job;
     try {
@@ -55,7 +61,20 @@ export function createJobHandler(deps: JobHandlerDeps) {
     }
     if (!lease) return 'ack';
     try {
-      await wakeups.publish(lease.gatewayInstanceId, { stationId: command.stationId, commandId: command.id });
+      const receivers = await wakeups.publish(lease.gatewayInstanceId, { stationId: command.stationId, commandId: command.id });
+      if (receivers === 0) {
+        // The lease names a gateway whose wakeup channel has no subscriber: the wakeup went nowhere. Still retry.
+        const t = now();
+        const last = lastNoListenerWarn.get(command.id);
+        if (last === undefined || t - last >= NO_LISTENER_WARN_MS) {
+          if (lastNoListenerWarn.size >= 1_000) lastNoListenerWarn.delete(lastNoListenerWarn.keys().next().value as string);
+          lastNoListenerWarn.set(command.id, t);
+          logger.warn(
+            { ...meta, commandId: command.id, stationId: command.stationId },
+            'wakeup reached no gateway listener (gateway subscribed channel empty); will retry',
+          );
+        }
+      }
     } catch (err) {
       logger.warn({ ...meta, commandId: job.commandId, err: (err as Error).message }, 'wakeup publish failed; will retry');
       return 'retry';

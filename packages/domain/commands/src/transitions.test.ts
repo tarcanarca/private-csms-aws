@@ -48,6 +48,9 @@ describe('ADR 0008 transition table', () => {
   it('Acknowledged + match window elapsed -> Failed', () => {
     expect(applyMatchWindowElapsed('Acknowledged')).toBe('Failed');
   });
+  it('Indeterminate + match window elapsed -> Failed', () => {
+    expect(applyMatchWindowElapsed('Indeterminate')).toBe('Failed');
+  });
   it('reorder: Accepted after Completed only records evidence', () => {
     expect(applyOutcome('Completed', 'Accepted')).toBe(NO_CHANGE);
   });
@@ -61,7 +64,7 @@ describe('ADR 0008 transition table', () => {
     for (const s of STATES) {
       if (s !== 'Queued') expect(applyExpiry(s)).toBe(NO_CHANGE);
       if (s !== 'Dispatched') expect(applyStaleDispatch(s)).toBe(NO_CHANGE);
-      if (s !== 'Acknowledged') expect(applyMatchWindowElapsed(s)).toBe(NO_CHANGE);
+      if (s !== 'Acknowledged' && s !== 'Indeterminate') expect(applyMatchWindowElapsed(s)).toBe(NO_CHANGE);
       if (s !== 'Queued') expect(applyClaim(s)).toBe(NO_CHANGE);
     }
   });

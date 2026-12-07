@@ -45,6 +45,13 @@ export class SessionNotActiveError extends Error {
     this.name = 'SessionNotActiveError';
   }
 }
+/** A non-terminal RemoteStart exists for the same station and tag. 409 `start_already_pending`. Never contains the tag. */
+export class StartAlreadyPendingError extends Error {
+  constructor(readonly blockingCommandId: string, readonly blockingState: CommandState) {
+    super(`A remote start for this station and tag is still open: command ${blockingCommandId} is ${blockingState}`);
+    this.name = 'StartAlreadyPendingError';
+  }
+}
 /** Claim refused. 409 with `code` as the error code. */
 export class ClaimRejectedError extends Error {
   constructor(readonly code: ClaimRejectionCode) {
@@ -85,8 +92,15 @@ export class CommandService {
     if (tag.status !== 'Accepted') throw new TagNotEligibleError();
     const now = this.clock();
     const ttl = resolveTtlSeconds(req.ttlSeconds, this.timings);
-    const { command, created } = await this.repo.withTransaction((tx) =>
-      tx.insertCommand(
+    const { command, created } = await this.repo.withTransaction(async (tx) => {
+      // Review finding 3: a second live start for the same station and tag could start a second session, e.g. while the
+      // first is Indeterminate. The lookup takes an advisory lock, so two concurrent creates with different keys serialize.
+      // A replay of the same key must still return the existing command, so it is checked first inside the lock.
+      const blocking = await tx.lockAndFindLiveRemoteStart(stationId, tag.hash, now.toISOString());
+      if (blocking && (await tx.findByIdempotencyKey(idempotencyKey)) === null) {
+        throw new StartAlreadyPendingError(blocking.id, blocking.state);
+      }
+      return tx.insertCommand(
         {
           requestIdempotencyKey: idempotencyKey,
           stationId,
@@ -101,8 +115,8 @@ export class CommandService {
           expiresAt: new Date(now.getTime() + ttl * 1000).toISOString(),
         },
         now.toISOString(),
-      ),
-    );
+      );
+    });
     if (!created && !same(command)) throw new ConflictingIdempotencyKeyError();
     this.log.info({ commandId: command.id, stationId, commandType: 'RemoteStart', created }, 'Remote command accepted');
     return { command: toView(command, []), created };
@@ -212,7 +226,7 @@ export class CommandService {
     return this.repo.withTransaction(async (tx) => ({
       expired: await tx.expireQueued(ctx),
       indeterminate: await tx.markStaleDispatched(ctx),
-      failed: await tx.failUnmatchedAcknowledged(ctx),
+      failed: await tx.failUnmatchedAfterWindow(ctx),
     }));
   }
 

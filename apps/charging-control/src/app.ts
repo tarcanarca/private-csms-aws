@@ -46,6 +46,7 @@ import {
   CommandService,
   ConflictingIdempotencyKeyError,
   SessionNotActiveError,
+  StartAlreadyPendingError,
   TagNotEligibleError,
 } from './command-service.js';
 import { InboundEventService } from './inbound-event-service.js';
@@ -148,6 +149,9 @@ export function buildApp(deps: {
     }
     if (err instanceof ConflictingIdempotencyKeyError) {
       return reply.code(422).send({ error: { code: 'idempotency_key_conflict', message: err.message } });
+    }
+    if (err instanceof StartAlreadyPendingError) {
+      return reply.code(409).send({ error: { code: 'start_already_pending', message: err.message } });
     }
     if (err instanceof SessionNotActiveError) {
       return reply.code(409).send({ error: { code: 'session_not_active', message: err.message } });

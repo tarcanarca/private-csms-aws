@@ -1,7 +1,7 @@
 import { SendMessageBatchCommand } from '@aws-sdk/client-sqs';
 import { createLogger } from '@csms/observability';
 import { describe, expect, it } from 'vitest';
-import { OutboxPublisher } from './outbox-publisher.js';
+import { OutboxPublisher, POISON_CAP } from './outbox-publisher.js';
 
 const logger = createLogger('test', 'silent');
 const uuid = (n: number) => `00000000-0000-4000-8000-${String(n).padStart(12, '0')}`;
@@ -17,7 +17,11 @@ function fakePool(rows: Row[], opts: { failUpdate?: boolean } = {}) {
       query: async (sql: string, params?: unknown[]) => {
         log.push({ sql: sql.replace(/\s+/g, ' ').trim(), ...(params && { params }) });
         if (opts.failUpdate && sql.startsWith('UPDATE')) throw new Error('db down');
-        return { rows: sql.startsWith('SELECT') ? rows : [] };
+        if (sql.startsWith('SELECT')) {
+          const excluded = new Set((params?.[1] as string[] | undefined) ?? []);
+          return { rows: rows.filter((r) => !excluded.has(r.id)).slice(0, params?.[0] as number) };
+        }
+        return { rows: [] };
       },
       release: () => undefined,
     }),
@@ -50,8 +54,8 @@ describe('OutboxPublisher.runOnce', () => {
     expect(JSON.parse(calls[0]![0]!.MessageBody)).toEqual(payload(1));
     const sqlText = log.map((l) => l.sql);
     expect(sqlText[0]).toBe('BEGIN');
-    expect(sqlText[1]).toContain("event_type = 'CommandRequested' AND published_at IS NULL ORDER BY created_at, id LIMIT $1 FOR UPDATE SKIP LOCKED");
-    expect(log[1]!.params).toEqual([50]);
+    expect(sqlText[1]).toContain("event_type = 'CommandRequested' AND published_at IS NULL AND id <> ALL($2::uuid[]) ORDER BY created_at, id LIMIT $1 FOR UPDATE SKIP LOCKED");
+    expect(log[1]!.params).toEqual([50, []]);
     expect(log[2]).toEqual({ sql: 'UPDATE messaging.outbox_event SET published_at = now() WHERE id = ANY($1)', params: [[uuid(1)]] });
     expect(sqlText[3]).toBe('COMMIT');
   });
@@ -77,7 +81,7 @@ describe('OutboxPublisher.runOnce', () => {
     expect(log.find((l) => l.sql.startsWith('UPDATE'))!.params).toEqual([[uuid(1), uuid(3)]]);
   });
 
-  it('keeps earlier chunks and stops when a later send throws; sets nothing when the first throws', async () => {
+  it('keeps successful chunks when another chunk send throws; sets nothing when all throw', async () => {
     const rows = Array.from({ length: 15 }, (_, i) => ({ id: uuid(i + 1), payload: payload(i + 1) }));
     const a = fakePool(rows);
     const first = fakeSqs((entries, call) => {
@@ -86,7 +90,7 @@ describe('OutboxPublisher.runOnce', () => {
     });
     const r = await new OutboxPublisher(a.pool, first.sqs, 'q', logger, opts).runOnce();
     expect(r).toMatchObject({ published: 10, failed: 5 });
-    expect(first.calls).toHaveLength(2);
+    expect(first.calls).toHaveLength(2); // both chunks were attempted
     expect((a.log.find((l) => l.sql.startsWith('UPDATE'))!.params![0] as string[]).length).toBe(10);
 
     const b = fakePool(rows);
@@ -129,6 +133,76 @@ describe('OutboxPublisher.runOnce', () => {
   });
 });
 
+describe('OutboxPublisher hardening', () => {
+  it('sends all chunks concurrently', async () => {
+    const rows = Array.from({ length: 45 }, (_, i) => ({ id: uuid(i + 1), payload: payload(i + 1) }));
+    const { pool } = fakePool(rows);
+    let inFlight = 0;
+    let peak = 0;
+    const sqs = {
+      send: async (cmd: SendMessageBatchCommand) => {
+        inFlight++;
+        peak = Math.max(peak, inFlight);
+        await new Promise((r) => setTimeout(r, 20));
+        inFlight--;
+        return allOk(cmd.input.Entries as Array<{ Id: string }>);
+      },
+    } as never;
+    const r = await new OutboxPublisher(pool, sqs, 'q', logger, opts).runOnce();
+    expect(peak).toBe(5);
+    expect(r.published).toBe(45);
+  });
+  it('does not let unparsable rows at the head starve a valid row', async () => {
+    const rows = [
+      ...Array.from({ length: 60 }, (_, i) => ({ id: uuid(i + 1), payload: { bad: i } })),
+      { id: uuid(100), payload: payload(100) },
+    ];
+    const { pool } = fakePool(rows);
+    const { sqs, calls } = fakeSqs(allOk);
+    const p = new OutboxPublisher(pool, sqs, 'q', logger, opts);
+    const r1 = await p.runOnce();
+    expect(r1).toMatchObject({ selected: 50, published: 0, skipped: 50 });
+    const r2 = await p.runOnce();
+    expect(r2.published).toBe(1);
+    expect(calls.flat().map((e) => e.Id)).toEqual([uuid(100)]);
+  });
+  it('bounds the poison set (oldest dropped)', async () => {
+    const rows = Array.from({ length: POISON_CAP + 5 }, (_, i) => ({ id: uuid(i + 1), payload: { bad: i } }));
+    const { pool } = fakePool(rows);
+    const p = new OutboxPublisher(pool, fakeSqs(allOk).sqs, 'q', logger, { ...opts, batch: POISON_CAP + 5 });
+    await p.runOnce();
+    const set = (p as unknown as { poison: Set<string> }).poison;
+    expect(set.size).toBe(POISON_CAP);
+    expect(set.has(uuid(1))).toBe(false);
+    expect(set.has(uuid(POISON_CAP + 5))).toBe(true);
+  });
+  it('logs an error, throttled, when rows are pending but nothing is published, and resets on progress', async () => {
+    const errors: unknown[] = [];
+    const spy = { ...logger, error: (o: unknown) => errors.push(o), warn: () => undefined } as never;
+    let t = 1_000_000;
+    let fail = true;
+    const { pool } = fakePool([{ id: uuid(1), payload: payload(1) }]);
+    const { sqs } = fakeSqs((entries) => {
+      if (fail) throw new Error('down');
+      return allOk(entries);
+    });
+    const p = new OutboxPublisher(pool, sqs, 'q', spy, { ...opts, noProgressLogMs: 60_000, now: () => t });
+    await p.runOnce();
+    await p.runOnce();
+    t += 61_000;
+    await p.runOnce();
+    expect(errors).toEqual([
+      { pending: 1, consecutiveFailedRuns: 1 },
+      { pending: 1, consecutiveFailedRuns: 3 },
+    ]);
+    fail = false;
+    await p.runOnce();
+    fail = true;
+    t += 61_000;
+    await p.runOnce();
+    expect(errors[2]).toEqual({ pending: 1, consecutiveFailedRuns: 1 });
+  });
+});
 describe('OutboxPublisher loop', () => {
   it('polls again at once after a full batch and survives a failing tick', async () => {
     let selects = 0;

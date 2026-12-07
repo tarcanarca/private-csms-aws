@@ -49,22 +49,18 @@ const loops: ConstructorParameters<typeof Coordinator>[0] = [
 ];
 const closers: Array<() => Promise<void>> = [];
 
-if (config.redisUrl) {
-  const redis = createRedis(config.redisUrl, REDIS_COMMAND_TIMEOUT_MS, logger);
-  const wakeups = new WakeupPublisher(redis);
-  const handler = createJobHandler({
-    control,
-    leases: { read: (stationId) => readLease(redis, stationId) },
-    wakeups,
-    logger,
-  });
-  loops.push({ name: 'jobs', loop: new QueueConsumer(sqs, handler, logger, { queueUrl: config.commandQueueUrl }) });
-  closers.push(async () => {
-    await redis.quit().catch(() => redis.disconnect());
-  });
-} else {
-  logger.error('REDIS_URL is not set: the job consumer is not started (outbox and sweep still run)');
-}
+const redis = createRedis(config.redisUrl, REDIS_COMMAND_TIMEOUT_MS, logger);
+const wakeups = new WakeupPublisher(redis);
+const handler = createJobHandler({
+  control,
+  leases: { read: (stationId) => readLease(redis, stationId) },
+  wakeups,
+  logger,
+});
+loops.push({ name: 'jobs', loop: new QueueConsumer(sqs, handler, logger, { queueUrl: config.commandQueueUrl }) });
+closers.push(async () => {
+  await redis.quit().catch(() => redis.disconnect());
+});
 closers.push(() => pool.end());
 closers.push(() => health.close());
 

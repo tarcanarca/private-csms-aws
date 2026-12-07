@@ -139,19 +139,19 @@ describe('Remote commands in Control (ADR 0008)', () => {
   });
 
   it('outcomes move the command: Accepted -> Acknowledged, Rejected, CallError -> Failed; terminal payloads are scrubbed', async () => {
-    const s = await station();
     const mk = async () => {
+      const s = await station(); // one live start per station and tag (review finding 3)
       const { command } = await commands.createRemoteStart(s.stationId, `k-${randomUUID()}`, { idTag: RAW_TAG });
-      return claim(command.id, s);
+      return { s, claimed: await claim(command.id, s) };
     };
-    const a = await mk();
-    await outcome(a, 'Accepted', s);
-    expect(await row(a.commandId)).toMatchObject({ state: 'Acknowledged', dispatch_payload: { idTag: RAW_TAG } });
-    const r = await mk();
-    await outcome(r, 'Rejected', s);
+    const { s: sa, claimed: a } = await mk();
+    await outcome(a, 'Accepted', sa);
+    expect(await row(a.commandId)).toMatchObject({ state: 'Acknowledged', dispatch_payload: {} }); // scrubbed by the claim
+    const { s: sr, claimed: r } = await mk();
+    await outcome(r, 'Rejected', sr);
     expect(await row(r.commandId)).toMatchObject({ state: 'Rejected', dispatch_payload: {} });
-    const f = await mk();
-    await outcome(f, 'CallError', s);
+    const { s: sf, claimed: f } = await mk();
+    await outcome(f, 'CallError', sf);
     expect(await row(f.commandId)).toMatchObject({ state: 'Failed', dispatch_payload: {} });
   });
 
@@ -280,21 +280,109 @@ describe('Remote commands in Control (ADR 0008)', () => {
   it('sweep: expires Queued past the TTL and turns a stale Dispatched into Indeterminate, idempotently', async () => {
     const s = await station();
     const expiring = (await commands.createRemoteStart(s.stationId, `k-${randomUUID()}`, { idTag: RAW_TAG })).command;
-    const stale = (await commands.createRemoteStart(s.stationId, `k-${randomUUID()}`, { idTag: RAW_TAG })).command;
-    const fresh = (await commands.createRemoteStart(s.stationId, `k-${randomUUID()}`, { idTag: RAW_TAG })).command;
-    await claim(stale.id, s);
-    await claim(fresh.id, s);
+    // One live start per station and tag (review finding 3), so each command uses its own station.
+    const s2 = await station();
+    const s3 = await station();
+    const stale = (await commands.createRemoteStart(s2.stationId, `k-${randomUUID()}`, { idTag: RAW_TAG })).command;
+    const fresh = (await commands.createRemoteStart(s3.stationId, `k-${randomUUID()}`, { idTag: RAW_TAG })).command;
+    await claim(stale.id, s2);
+    await claim(fresh.id, s3);
     await db.pool.query("UPDATE operation.remote_command SET expires_at = now() - interval '1 minute' WHERE id = $1", [expiring.id]);
-    await db.pool.query("UPDATE operation.remote_command SET dispatched_at = now() - interval '5 minutes' WHERE id = $1", [stale.id]);
+    await db.pool.query("UPDATE operation.remote_command SET dispatched_at = now() - interval '90 seconds' WHERE id = $1", [stale.id]);
     const res = await internal('POST', '/internal/commands/sweep');
     expect(res.status).toBe(200);
     expect(await res.json()).toEqual({ expired: 1, indeterminate: 1, failed: 0 });
     expect(await row(expiring.id)).toMatchObject({ state: 'Expired', dispatch_payload: {} });
-    expect(await row(stale.id)).toMatchObject({ state: 'Indeterminate', dispatch_payload: { idTag: RAW_TAG } });
+    expect(await row(stale.id)).toMatchObject({ state: 'Indeterminate', dispatch_payload: {} });
     expect((await row(fresh.id)).state).toBe('Dispatched');
     expect(await (await internal('POST', '/internal/commands/sweep')).json()).toEqual({ expired: 0, indeterminate: 0, failed: 0 });
   });
 
+  it('claim returns the raw tag once and leaves dispatch_payload empty (review finding 1)', async () => {
+    const s = await station();
+    const { command } = await commands.createRemoteStart(s.stationId, `k-${randomUUID()}`, { idTag: RAW_TAG, connectorId: 1 });
+    const claimed = await claim(command.id, s);
+    expect(claimed.idTag).toBe(RAW_TAG);
+    expect((await row(command.id)).dispatch_payload).toEqual({});
+  });
+  it('sweep: Indeterminate past the match window becomes Failed, before it stays Indeterminate, idempotently', async () => {
+    const s1 = await station();
+    const s2 = await station();
+    const late = (await commands.createRemoteStart(s1.stationId, `k-${randomUUID()}`, { idTag: RAW_TAG })).command;
+    const early = (await commands.createRemoteStart(s2.stationId, `k-${randomUUID()}`, { idTag: RAW_TAG })).command;
+    const a = await claim(late.id, s1);
+    const b = await claim(early.id, s2);
+    await outcome(a, 'Timeout', s1);
+    await outcome(b, 'Timeout', s2);
+    expect((await row(late.id)).state).toBe('Indeterminate');
+    await db.pool.query("UPDATE operation.remote_command SET dispatched_at = now() - interval '10 minutes' WHERE id = $1", [late.id]);
+    await db.pool.query("UPDATE operation.remote_command SET dispatched_at = now() - interval '10 seconds' WHERE id = $1", [early.id]);
+    const first = (await (await internal('POST', '/internal/commands/sweep')).json()) as { failed: number };
+    expect(first.failed).toBeGreaterThanOrEqual(1);
+    expect(await row(late.id)).toMatchObject({ state: 'Failed', dispatch_payload: {} });
+    expect((await row(early.id)).state).toBe('Indeterminate');
+    // Late Accepted evidence on a Failed command only records on the attempt; a later match does not complete it.
+    await outcome(a, 'Accepted', s1, `${a.commandId}:${a.attemptId}:late`);
+    expect((await row(late.id)).state).toBe('Failed');
+    expect(((await (await internal('POST', '/internal/commands/sweep')).json()) as { failed: number }).failed).toBe(0);
+  });
+  describe('second live RemoteStart (review finding 3)', () => {
+    const create = (s: St, key: string, tag = RAW_TAG) => startReq(s.stationId, key, { idTag: tag, connectorId: 1 });
+    it('409 start_already_pending names the blocking command; no raw tag in the message', async () => {
+      const s = await station();
+      const first = (await (await create(s, `op-${randomUUID()}`)).json()) as View;
+      const second = await create(s, `op-${randomUUID()}`);
+      expect(second.status).toBe(409);
+      const body = (await second.json()) as { error: { code: string; message: string } };
+      expect(body.error.code).toBe('start_already_pending');
+      expect(body.error.message).toContain(first.id);
+      expect(body.error.message).not.toContain(RAW_TAG);
+    });
+    it.each(['Dispatched', 'Acknowledged', 'Indeterminate'] as const)('still blocked while the first is %s', async (state) => {
+      const s = await station();
+      const first = (await (await create(s, `op-${randomUUID()}`)).json()) as View;
+      await db.pool.query('UPDATE operation.remote_command SET state = $2, dispatched_at = now() WHERE id = $1', [first.id, state]);
+      expect((await create(s, `op-${randomUUID()}`)).status).toBe(409);
+    });
+    it('different tag or different station is allowed', async () => {
+      const s = await station();
+      const other = await station();
+      expect((await create(s, `op-${randomUUID()}`)).status).toBe(201);
+      expect((await create(s, `op-${randomUUID()}`, OTHER_TAG)).status).toBe(201);
+      expect((await create(other, `op-${randomUUID()}`)).status).toBe(201);
+    });
+    it.each(['Completed', 'Rejected', 'Failed', 'Expired'] as const)('allowed again once the first is %s', async (state) => {
+      const s = await station();
+      const first = (await (await create(s, `op-${randomUUID()}`)).json()) as View;
+      await db.pool.query('UPDATE operation.remote_command SET state = $2 WHERE id = $1', [first.id, state]);
+      expect((await create(s, `op-${randomUUID()}`)).status).toBe(201);
+    });
+    it('a Queued command past its TTL that is not yet swept does not block', async () => {
+      const s = await station();
+      const first = (await (await create(s, `op-${randomUUID()}`)).json()) as View;
+      await db.pool.query("UPDATE operation.remote_command SET expires_at = now() - interval '1 minute' WHERE id = $1", [first.id]);
+      expect((await create(s, `op-${randomUUID()}`)).status).toBe(201);
+    });
+    it('the same Idempotency-Key still returns the existing command (200) while it is pending', async () => {
+      const s = await station();
+      const key = `op-${randomUUID()}`;
+      const first = (await (await create(s, key)).json()) as View;
+      await db.pool.query("UPDATE operation.remote_command SET state = 'Indeterminate', dispatched_at = now() WHERE id = $1", [first.id]);
+      const replay = await create(s, key);
+      expect(replay.status).toBe(200);
+      expect(((await replay.json()) as View).id).toBe(first.id);
+    });
+    it('two concurrent creates with different keys give one 201 and one 409', async () => {
+      for (let i = 0; i < 5; i++) {
+        const s = await station();
+        const results = await Promise.all([create(s, `op-${randomUUID()}`), create(s, `op-${randomUUID()}`)]);
+        expect(results.map((r) => r.status).sort()).toEqual([201, 409]);
+        expect(
+          (await db.pool.query("SELECT count(*)::int AS n FROM operation.remote_command WHERE station_id = $1 AND command_type = 'RemoteStart'", [s.stationId])).rows[0].n,
+        ).toBe(1);
+      }
+    });
+  });
   it('the raw idTag never appears in outbox rows, logs, or internal and command views', async () => {
     const s = await station();
     const { command } = await commands.createRemoteStart(s.stationId, `k-${randomUUID()}`, { idTag: RAW_TAG, connectorId: 1 });
@@ -400,7 +488,7 @@ describe('Remote commands in Control (ADR 0008)', () => {
   it('operator HTTP: list filters by station and state, newest first, validates state', async () => {
     const s = await station();
     const a = (await (await startReq(s.stationId, `op-${randomUUID()}`, { idTag: RAW_TAG, connectorId: 1 })).json()) as View;
-    const b = (await (await startReq(s.stationId, `op-${randomUUID()}`, { idTag: RAW_TAG, connectorId: 2 })).json()) as View;
+    const b = (await (await startReq(s.stationId, `op-${randomUUID()}`, { idTag: OTHER_TAG, connectorId: 2 })).json()) as View;
     await claim(b.id, s);
     const list = async (q: string) => ((await (await http('GET', `/api/v1/commands?${q}`)).json()) as { items: View[] }).items;
     expect((await list(`stationId=${s.stationId}`)).map((c) => c.id)).toEqual([b.id, a.id]);

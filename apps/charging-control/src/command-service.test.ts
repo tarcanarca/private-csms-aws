@@ -9,6 +9,7 @@ import {
   CommandService,
   ConflictingIdempotencyKeyError,
   SessionNotActiveError,
+  StartAlreadyPendingError,
   TagNotEligibleError,
 } from './command-service.js';
 
@@ -34,6 +35,12 @@ class FakeCommands implements CommandRepository {
         this.rows.push(row);
         return { command: row, created: true };
       },
+      lockAndFindLiveRemoteStart: async (station: string, hash: string) =>
+        this.rows.find(
+          (r) =>
+            r.commandType === 'RemoteStart' && r.stationId === station && r.idTagHash === hash &&
+            ['Queued', 'Dispatched', 'Acknowledged', 'Indeterminate'].includes(r.state),
+        ) ?? null,
       findByIdempotencyKey: async (k: string) => this.rows.find((r) => r.requestIdempotencyKey === k) ?? null,
       findById: async (id: string) => this.rows.find((r) => r.id === id) ?? null,
       attemptsOf: async () => [],
@@ -48,7 +55,7 @@ class FakeCommands implements CommandRepository {
       },
       expireQueued: async () => 2,
       markStaleDispatched: async () => 3,
-      failUnmatchedAcknowledged: async () => 4,
+      failUnmatchedAfterWindow: async () => 4,
     } as unknown as CommandTx;
     return work(tx);
   }
@@ -101,7 +108,7 @@ describe('CommandService.createRemoteStart', () => {
   it('default TTL is 120 s and an explicit TTL is honoured', async () => {
     const { repo, service } = setup();
     await service.createRemoteStart('CP1', 'a', { idTag: RAW });
-    await service.createRemoteStart('CP1', 'b', { idTag: RAW, ttlSeconds: 30 });
+    await service.createRemoteStart('CP1', 'b', { idTag: 'OTHER-TAG', ttlSeconds: 30 });
     expect(Date.parse(repo.rows[0]!.expiresAt) - NOW.getTime()).toBe(120_000);
     expect(Date.parse(repo.rows[1]!.expiresAt) - NOW.getTime()).toBe(30_000);
   });
@@ -130,6 +137,38 @@ describe('CommandService.createRemoteStart', () => {
   });
 });
 
+describe('CommandService.createRemoteStart: second live start (review finding 3)', () => {
+  it.each(['Queued', 'Dispatched', 'Acknowledged', 'Indeterminate'] as const)('refuses a second start for the same station and tag while the first is %s', async (state) => {
+    const { repo, service } = setup();
+    const first = await service.createRemoteStart('CP1', 'k1', { idTag: RAW });
+    repo.rows[0]!.state = state;
+    const err = await service.createRemoteStart('CP1', 'k2', { idTag: RAW }).catch((e: unknown) => e);
+    expect(err).toBeInstanceOf(StartAlreadyPendingError);
+    expect((err as Error).message).toContain(first.command.id);
+    expect((err as Error).message).not.toContain(RAW);
+    expect(repo.rows).toHaveLength(1);
+  });
+  it.each(['Completed', 'Rejected', 'Failed', 'Expired'] as const)('allows a new start once the first is %s', async (state) => {
+    const { repo, service } = setup();
+    await service.createRemoteStart('CP1', 'k1', { idTag: RAW });
+    repo.rows[0]!.state = state;
+    expect((await service.createRemoteStart('CP1', 'k2', { idTag: RAW })).created).toBe(true);
+  });
+  it('allows another tag, and the same tag on another station', async () => {
+    const { repo, service } = setup();
+    await service.createRemoteStart('CP1', 'k1', { idTag: RAW });
+    await service.createRemoteStart('CP1', 'k2', { idTag: 'OTHER-TAG' });
+    await service.createRemoteStart('CP2', 'k3', { idTag: RAW });
+    expect(repo.rows).toHaveLength(3);
+  });
+  it('a replay with the same key still returns the existing command while it is pending', async () => {
+    const { repo, service } = setup();
+    const first = await service.createRemoteStart('CP1', 'k1', { idTag: RAW });
+    repo.rows[0]!.state = 'Indeterminate';
+    const again = await service.createRemoteStart('CP1', 'k1', { idTag: RAW });
+    expect(again).toMatchObject({ created: false, command: { id: first.command.id } });
+  });
+});
 describe('CommandService.createRemoteStop', () => {
   it('derives station, connector and transaction id from the session', async () => {
     const { repo, service } = setup();

@@ -15,7 +15,7 @@ const view = (state: InternalCommandView['state']): InternalCommandView => ({
   expiresAt: '2026-01-01T00:05:00.000Z',
   createdAt: '2026-01-01T00:00:00.000Z',
 });
-function setup(o: { command?: InternalCommandView | null | Error; lease?: unknown; publish?: Error } = {}) {
+function setup(o: { command?: InternalCommandView | null | Error; lease?: unknown; publish?: Error; receivers?: number; warns?: unknown[]; now?: () => number } = {}) {
   const published: Array<[string, unknown]> = [];
   const handler = createJobHandler({
     control: {
@@ -34,10 +34,11 @@ function setup(o: { command?: InternalCommandView | null | Error; lease?: unknow
       publish: async (gw, msg) => {
         if (o.publish) throw o.publish;
         published.push([gw, msg]);
-        return 1;
+        return o.receivers ?? 1;
       },
     },
-    logger,
+    logger: o.warns ? ({ ...logger, warn: (x: unknown) => o.warns!.push(x) } as never) : logger,
+    ...(o.now && { now: o.now }),
   });
   return { handler, published };
 }
@@ -72,5 +73,16 @@ describe('job handler', () => {
   });
   it('retries when Control is unavailable', async () => {
     expect(await setup({ command: new Error('control answered 503') }).handler(body, meta)).toBe('retry');
+  });
+  it('warns (throttled per command) and still retries when the wakeup reached no listener', async () => {
+    const warns: unknown[] = [];
+    let t = 0;
+    const s = setup({ lease, receivers: 0, warns, now: () => t });
+    expect(await s.handler(body, meta)).toBe('retry');
+    expect(await s.handler(body, meta)).toBe('retry');
+    expect(warns).toEqual([{ ...meta, commandId: ID, stationId: 'CP-1' }]);
+    t = 61_000;
+    await s.handler(body, meta);
+    expect(warns).toHaveLength(2);
   });
 });

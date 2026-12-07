@@ -127,7 +127,9 @@ describe('PgCommandRepository (ADR 0008)', () => {
       const { command } = await insert(newStart(s.stationId));
       const r = await claimOk(command, s);
       expect(r.command).toMatchObject({ state: 'Dispatched', dispatchedAt: at(1_000), rowVersion: 2 });
-      expect(r.dispatchPayload).toEqual({ idTag: RAW_TAG });
+      expect(r.dispatchPayload).toEqual({ idTag: RAW_TAG }); // the claim response carries the tag once
+      expect(await payloadOf(command.id)).toEqual({}); // review finding 1: scrubbed in the claim transaction
+      expect(JSON.stringify((await db.pool.query('SELECT * FROM operation.remote_command WHERE id = $1', [command.id])).rows)).not.toContain(RAW_TAG);
       const attempts = await repo.withTransaction((tx) => tx.attemptsOf(command.id));
       expect(attempts).toHaveLength(1);
       expect(attempts[0]).toMatchObject({ id: r.attemptId, connectionEpoch: s.epoch, connectionId: s.connectionId, sentAt: null, outcome: null });
@@ -387,6 +389,15 @@ describe('PgCommandRepository (ADR 0008)', () => {
 
       const unmatched = (await insert(newStart(s.stationId, { expiresAt: at(900_000) }))).command;
       const ua = await claimOk(unmatched, s, at(50_000)); // window (120 s) elapsed at 170 s
+      const lateInd = (await insert(newStart(s.stationId, { expiresAt: at(900_000) }))).command;
+      const la = await claimOk(lateInd, s, at(50_000)); // Indeterminate, window (120 s) elapsed at 170 s
+      const earlyInd = (await insert(newStart(s.stationId, { expiresAt: at(900_000) }))).command;
+      const ea = await claimOk(earlyInd, s, at(150_000)); // Indeterminate, window open until 270 s
+      for (const [c, a] of [[lateInd, la], [earlyInd, ea]] as const) {
+        await repo.withTransaction((tx) =>
+          tx.applyOutcome({ commandId: c.id, attemptId: a.attemptId, outcome: 'Timeout', responsePayload: null, respondedAt: at(160_000) }),
+        );
+      }
       const inWindow = (await insert(newStart(s.stationId, { expiresAt: at(900_000) }))).command;
       const wa = await claimOk(inWindow, s, at(150_000)); // window open until 270 s
       for (const [c, a] of [[unmatched, ua], [inWindow, wa]] as const) {
@@ -399,19 +410,28 @@ describe('PgCommandRepository (ADR 0008)', () => {
         repo.withTransaction(async (tx) => ({
           expired: await tx.expireQueued(ctx),
           indeterminate: await tx.markStaleDispatched(ctx),
-          failed: await tx.failUnmatchedAcknowledged(ctx),
+          failed: await tx.failUnmatchedAfterWindow(ctx),
         }));
-      expect(await run()).toEqual({ expired: 1, indeterminate: 1, failed: 1 });
+      expect(await run()).toEqual({ expired: 1, indeterminate: 1, failed: 2 }); // unmatched Acknowledged + Indeterminate past window
       expect(await run()).toEqual({ expired: 0, indeterminate: 0, failed: 0 });
 
       const states = async (...cs: StoredCommand[]) => Promise.all(cs.map(async (c) => (await get(c.id)).state));
-      expect(await states(expiring, fresh, stale, recent, unmatched, inWindow)).toEqual([
-        'Expired', 'Queued', 'Indeterminate', 'Dispatched', 'Failed', 'Acknowledged',
+      expect(await states(expiring, fresh, stale, recent, unmatched, inWindow, lateInd, earlyInd)).toEqual([
+        'Expired', 'Queued', 'Indeterminate', 'Dispatched', 'Failed', 'Acknowledged', 'Failed', 'Indeterminate',
       ]);
       expect(await payloadOf(expiring.id)).toEqual({});
       expect(await payloadOf(unmatched.id)).toEqual({});
-      expect(await payloadOf(stale.id)).toEqual({ idTag: RAW_TAG }); // Indeterminate can still move: keep the tag
-      expect(await payloadOf(fresh.id)).toEqual({ idTag: RAW_TAG });
+      expect(await payloadOf(lateInd.id)).toEqual({});
+      expect(await payloadOf(stale.id)).toEqual({}); // the tag left Control at the claim, so no ambiguous state keeps it
+      expect(await payloadOf(earlyInd.id)).toEqual({});
+      // Failed is terminal: late Accepted evidence only records on the attempt, and a later match does not complete it.
+      const late = await repo.withTransaction((tx) =>
+        tx.applyOutcome({ commandId: lateInd.id, attemptId: la.attemptId, outcome: 'Accepted', responsePayload: null, respondedAt: at(210_000) }),
+      );
+      expect(late.stateChanged).toBe(false);
+      expect((await get(lateInd.id)).state).toBe('Failed');
+      expect((await get(earlyInd.id)).rowVersion).toBe(3); // not touched by the sweeps
+      expect(await payloadOf(fresh.id)).toEqual({ idTag: RAW_TAG }); // never claimed: still needed
       expect((await get(expiring.id)).rowVersion).toBe(2);
     }
   });
@@ -532,7 +552,7 @@ describe('PgCommandRepository (ADR 0008)', () => {
       const s = await connectedStation();
       const viaOutcome = (await insert(newStart(s.stationId))).command;
       const a = await claimOk(viaOutcome, s);
-      expect(await payloadOf(viaOutcome.id)).toEqual({ idTag: RAW_TAG }); // Dispatched keeps it
+      expect(await payloadOf(viaOutcome.id)).toEqual({}); // scrubbed by the claim already
       await repo.withTransaction((tx) =>
         tx.applyOutcome({ commandId: viaOutcome.id, attemptId: a.attemptId, outcome: 'Rejected', responsePayload: null, respondedAt: at(2_000) }),
       );

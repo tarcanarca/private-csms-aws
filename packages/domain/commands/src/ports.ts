@@ -52,7 +52,7 @@ export interface NewCommand {
   remoteStartId: number | null;
   idTagHash: string | null;
   idTagHint: string | null;
-  /** Kept until the command is terminal, then scrubbed. Never logged or published. */
+  /** Kept until the command is claimed (the claim returns it once and scrubs it) or terminal. Never logged or published. */
   dispatchPayload: Record<string, unknown>;
   expiresAt: string;
 }
@@ -121,6 +121,13 @@ export interface CommandTx {
   insertCommand(command: NewCommand, now: string): Promise<{ command: StoredCommand; created: boolean }>;
   findById(id: string): Promise<StoredCommand | null>;
   findByIdempotencyKey(key: string): Promise<StoredCommand | null>;
+  /**
+   * Takes a transaction-scoped lock (`pg_advisory_xact_lock` on hash(station, idTagHash)) and returns the oldest
+   * non-terminal RemoteStart (Queued, Dispatched, Acknowledged, Indeterminate) for the station and tag, or null.
+   * A Queued command whose TTL has passed (not yet swept) does not count.
+   * Call it before `insertCommand` in the same transaction: concurrent creates for the same tag serialize on the lock.
+   */
+  lockAndFindLiveRemoteStart(stationId: string, idTagHash: string, now: string): Promise<StoredCommand | null>;
   /** Operator list, newest first, at most `limit` rows. */
   list(filter: { stationId?: string; state?: CommandState }, limit: number): Promise<StoredCommand[]>;
   /** Queued and not expired, creation order. */
@@ -128,7 +135,7 @@ export interface CommandTx {
   attemptsOf(commandId: string): Promise<StoredAttempt[]>;
   /**
    * Fenced claim: checks the station epoch and connection under a shared row lock, moves Queued to
-   * Dispatched when not expired, inserts the attempt.
+   * Dispatched when not expired, inserts the attempt. Returns the dispatch payload once and scrubs it in the same transaction.
    */
   claim(commandId: string, input: ClaimInput, now: string): Promise<ClaimResult>;
   /** Records the outcome on the attempt and applies `applyOutcome` to the command. */
@@ -139,7 +146,8 @@ export interface CommandTx {
   markSent(attemptId: string, sentAt: string): Promise<boolean>;
   expireQueued(ctx: SweepContext): Promise<number>;
   markStaleDispatched(ctx: SweepContext): Promise<number>;
-  failUnmatchedAcknowledged(ctx: SweepContext): Promise<number>;
+  /** Acknowledged or Indeterminate whose match window elapsed -> Failed (terminal, payload scrubbed). */
+  failUnmatchedAfterWindow(ctx: SweepContext): Promise<number>;
   /** Completes matching RemoteStart commands in the observation's transaction. Returns completed command ids. */
   matchStartObservation(observation: StartObservation, matchWindowMs: number, now: string): Promise<string[]>;
   /** Completes RemoteStop commands targeting the ended session. Returns completed command ids. */
