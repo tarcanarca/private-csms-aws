@@ -4,6 +4,7 @@ locals {
   ecs_desired_count = var.paused ? 0 : var.ecs_desired_count
   nat_gateway_count = var.paused ? 0 : 1
   inbound_queue     = jsondecode(file("${path.module}/../../../config/inbound-queue.json"))
+  command_queue     = jsondecode(file("${path.module}/../../../config/command-queue.json"))
   redis             = jsondecode(file("${path.module}/../../../config/redis.json"))
 }
 
@@ -47,6 +48,16 @@ module "inbound_queue" {
   dlq_message_retention_seconds = local.inbound_queue.dlqMessageRetentionSeconds
 }
 
+# Coordinator jobs (ADR 0008): wakeup and retry until a command leaves Queued. Same rule E1 sharing as above.
+module "command_queue" {
+  source                        = "../../modules/queue"
+  name                          = "${local.name}-command-work"
+  visibility_timeout_seconds    = local.command_queue.visibilityTimeoutSeconds
+  receive_wait_time_seconds     = local.command_queue.receiveWaitTimeSeconds
+  max_receive_count             = local.command_queue.maxReceiveCount
+  message_retention_seconds     = local.command_queue.messageRetentionSeconds
+  dlq_message_retention_seconds = local.command_queue.dlqMessageRetentionSeconds
+}
 # Gateway lease and wakeup routing hints (ADR 0008). Shared with the local container and test Redis (rule E1).
 # Reachable from the gateway only until the command coordinator (a later task) exists; add its security group then.
 module "redis" {
@@ -211,5 +222,8 @@ output "database_url_app" {
 output "database_master_secret_arn" { value = module.database.master_secret_arn }
 output "inbound_queue_url" { value = module.inbound_queue.url }
 output "inbound_dlq_url" { value = module.inbound_queue.dlq_url }
+output "command_queue_url" { value = module.command_queue.url }
+output "command_queue_arn" { value = module.command_queue.arn }
+output "command_dlq_url" { value = module.command_queue.dlq_url }
 output "idtag_pepper_secret_arn" { value = aws_secretsmanager_secret.idtag_pepper.arn }
 output "redis_endpoint" { value = module.redis.endpoint }

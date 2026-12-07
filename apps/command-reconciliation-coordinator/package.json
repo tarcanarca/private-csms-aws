@@ -1,0 +1,23 @@
+{
+  "name": "@csms/command-reconciliation-coordinator",
+  "version": "0.0.0",
+  "private": true,
+  "type": "module",
+  "main": "dist/index.js",
+  "types": "dist/index.d.ts",
+  "exports": {
+    ".": {
+      "types": "./dist/index.d.ts",
+      "default": "./dist/index.js"
+    }
+  },
+  "dependencies": {
+    "@aws-sdk/client-sqs": "^3.1183.0",
+    "@csms/contracts": "*",
+    "@csms/messaging": "*",
+    "@csms/observability": "*",
+    "@csms/persistence": "*",
+    "ioredis": "^6.1.1",
+    "zod": "^3.24.0"
+  }
+}

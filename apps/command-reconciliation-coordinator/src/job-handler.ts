@@ -1,0 +1,65 @@
+import type { HandleResult, MessageMeta, Lease, WakeupMessage } from '@csms/messaging';
+import type { Logger } from '@csms/observability';
+import type { ControlClient } from './control-client.js';
+import { CommandWorkMessageSchema } from './outbox-publisher.js';
+export interface LeaseReader {
+  read(stationId: string): Promise<Lease | null>;
+}
+export interface WakeupSender {
+  publish(gatewayInstanceId: string, message: WakeupMessage): Promise<number>;
+}
+export interface JobHandlerDeps {
+  control: Pick<ControlClient, 'getCommand'>;
+  leases: LeaseReader;
+  wakeups: WakeupSender;
+  logger: Logger;
+}
+/**
+ * One command-work job: make sure the gateway that owns the station knows about a Queued command.
+ *
+ * - invalid body                 -> reject (DLQ after maxReceiveCount receives)
+ * - Control 404 / not Queued     -> ack: nothing left to deliver
+ * - no lease                     -> ack: the station is offline; the gateway lists Queued commands after connect (ADR 0008)
+ * - lease                        -> wakeup to that gateway, then `retry`: the job reappears after the consumer's backoff
+ *                                   and is acked once the command has left Queued
+ * - Redis or Control failure     -> retry
+ *
+ * The queue's redrive policy (maxReceiveCount, 5) drops a job that is still Queued after that many receives. That is
+ * acceptable: the TTL sweep expires a command nobody claimed, and a reconnect re-queries Queued commands anyway.
+ */
+export function createJobHandler(deps: JobHandlerDeps) {
+  const { control, leases, wakeups, logger } = deps;
+  return async (body: string, meta: MessageMeta): Promise<HandleResult> => {
+    let job;
+    try {
+      job = CommandWorkMessageSchema.parse(JSON.parse(body));
+    } catch {
+      logger.error(meta, 'invalid command job; rejected (DLQ after maxReceiveCount receives)');
+      return 'reject';
+    }
+    let command;
+    try {
+      command = await control.getCommand(job.commandId);
+    } catch (err) {
+      logger.warn({ ...meta, commandId: job.commandId, err: (err as Error).message }, 'control unavailable; will retry');
+      return 'retry';
+    }
+    if (!command) return 'ack';
+    if (command.state !== 'Queued') return 'ack';
+    let lease: Lease | null;
+    try {
+      lease = await leases.read(command.stationId);
+    } catch (err) {
+      logger.warn({ ...meta, commandId: job.commandId, err: (err as Error).message }, 'redis unavailable; will retry');
+      return 'retry';
+    }
+    if (!lease) return 'ack';
+    try {
+      await wakeups.publish(lease.gatewayInstanceId, { stationId: command.stationId, commandId: command.id });
+    } catch (err) {
+      logger.warn({ ...meta, commandId: job.commandId, err: (err as Error).message }, 'wakeup publish failed; will retry');
+      return 'retry';
+    }
+    return 'retry';
+  };
+}

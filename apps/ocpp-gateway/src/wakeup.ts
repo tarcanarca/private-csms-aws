@@ -1,27 +1,10 @@
 import type { Redis } from 'ioredis';
 import type { Logger } from '@csms/observability';
-import { z } from 'zod';
+import { WakeupMessageSchema, wakeupChannel, type WakeupMessage } from '@csms/messaging';
 import { throttledWarn } from './redis-client.js';
 
-/** Wakeups are hints (ADR 0008): the queued-command listing after connect recovers any that are lost. */
-export function wakeupChannel(gatewayInstanceId: string): string {
-  return `csms:gw:${gatewayInstanceId}`;
-}
-
-export const WakeupMessageSchema = z.object({
-  stationId: z.string().regex(/^[A-Za-z0-9._:-]{1,48}$/),
-  commandId: z.string().min(1).max(64),
-});
-export type WakeupMessage = z.infer<typeof WakeupMessageSchema>;
-
-/** For the Coordinator. Rejects when Redis is unreachable; the Coordinator retries until the command leaves Queued. */
-export class WakeupPublisher {
-  constructor(private readonly redis: Redis) {}
-  /** Number of gateways that received it (0: that gateway is not subscribed). */
-  publish(gatewayInstanceId: string, message: WakeupMessage): Promise<number> {
-    return this.redis.publish(wakeupChannel(gatewayInstanceId), JSON.stringify(message));
-  }
-}
+// Channel name, message schema and publisher live in @csms/messaging (shared with the Coordinator). Re-exported here.
+export { WakeupPublisher, WakeupMessageSchema, wakeupChannel, type WakeupMessage } from '@csms/messaging';
 
 export type WakeupHandler = (stationId: string, commandId: string) => Promise<unknown>;
 

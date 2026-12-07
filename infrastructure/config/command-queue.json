@@ -1,0 +1,8 @@
+{
+  "$comment": "Command-work queue configuration (Coordinator jobs, ADR 0008): the single source for Terraform (environments/*), the local ElasticMQ queue (infrastructure/local/elasticmq.conf) and test queues (tests/support/sqs.ts). Environment parity rule E1 (docs/ENVIRONMENTS.md). Enforced by tests/parity/command-queue.test.ts. Retention values are the same as the inbound queue (4 days, DLQ 14 days; the DLQ must exceed the source because SQS keeps the original enqueue time). A DLQ exists so that a job that cannot be processed after 5 receives is dropped out of the way instead of blocking the queue; Coordinator jobs are hints, so the reconnect re-query and the TTL sweep still resolve the command.",
+  "visibilityTimeoutSeconds": 60,
+  "receiveWaitTimeSeconds": 20,
+  "maxReceiveCount": 5,
+  "messageRetentionSeconds": 345600,
+  "dlqMessageRetentionSeconds": 1209600
+}
