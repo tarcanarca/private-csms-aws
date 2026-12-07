@@ -24,6 +24,9 @@
     },
     {
       "path": "../domain/sessions"
+    },
+    {
+      "path": "../domain/commands"
     }
   ]
 }

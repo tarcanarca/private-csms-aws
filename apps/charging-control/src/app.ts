@@ -149,10 +149,11 @@ export function buildApp(deps: {
   app.post('/internal/stations/:stationId/connectivity', async (req, reply) => {
     const { stationId } = z.object({ stationId: StationIdSchema }).parse(req.params);
     const body = ConnectivityEventSchema.parse(req.body);
-    if (!(await service.recordConnectivity(stationId, body))) {
+    const result = await service.recordConnectivity(stationId, body);
+    if (!result) {
       return reply.code(404).send({ error: { code: 'not_found', message: 'Station not found' } });
     }
-    return { recorded: true };
+    return result;
   });
 
   app.post('/internal/ocpp/authorize', async (req) => {
