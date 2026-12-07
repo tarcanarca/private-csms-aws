@@ -26,6 +26,13 @@ jobs:
       - uses: actions/setup-node@v4
         with: { node-version: 22, cache: npm }
       - run: npm ci
+      # Vitest records the duration of each test file here and starts the slowest first next time, which shortens the
+      # integration step. A new key per run so the record is refreshed; a miss only costs the ordering.
+      - uses: actions/cache@v4
+        with:
+          path: node_modules/.vite/vitest
+          key: vitest-results-${{ github.run_id }}
+          restore-keys: vitest-results-
       - run: npm run typecheck
       - run: npm run lint
       - run: npm run test:unit

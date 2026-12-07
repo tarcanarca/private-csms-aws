@@ -3,7 +3,6 @@ import { inboundIdempotencyKey, type InboundEventEnvelope } from '@csms/contract
 import { afterAll, beforeAll, describe, expect, it, vi } from 'vitest';
 import { TestCharger } from '../support/charger.js';
 import { createTestDatabase, type TestDatabase } from '../support/db.js';
-import { switchableProxy } from '../support/faults.js';
 import { SQS_ENDPOINT, createTestQueue, type TestQueue } from '../support/sqs.js';
 import { BOOT_PAYLOAD, operator, sqsPublisher, startControl, startGateway, startProcessor } from '../support/stack.js';
 
@@ -13,7 +12,6 @@ describe('Async pipeline: gateway -> SQS -> event processor -> Control', () => {
   let db: TestDatabase;
   let queue: TestQueue;
   let control: Awaited<ReturnType<typeof startControl>>;
-  let proxy: Awaited<ReturnType<typeof switchableProxy>>;
   let gw: Awaited<ReturnType<typeof startGateway>>;
   let processor: ReturnType<typeof startProcessor>;
   let op: ReturnType<typeof operator>;
@@ -23,11 +21,12 @@ describe('Async pipeline: gateway -> SQS -> event processor -> Control', () => {
 
   beforeAll(async () => {
     db = await createTestDatabase();
-    queue = await createTestQueue();
+    // Parity exception (rule E1, tests/support/sqs.ts): 2 receives instead of 5. Every test here checks where a
+    // poison message ends up, not how often it is retried; the retry tests are in async-pipeline-redrive.test.ts.
+    queue = await createTestQueue({ maxReceiveCount: 2 });
     control = await startControl(db.pool);
-    proxy = await switchableProxy(control.url);
     gw = await startGateway(control.url, {}, { publisher: publisher() });
-    processor = startProcessor(SQS_ENDPOINT, queue.url, proxy.url);
+    processor = startProcessor(SQS_ENDPOINT, queue.url, control.url);
     op = operator(control.url);
     const d = (await (await op.call('POST', '/api/v1/drivers', { displayName: 'Async' })).json()) as { id: string };
     await op.call('POST', `/api/v1/drivers/${d.id}/tags`, { idTag: TAG });
@@ -35,7 +34,6 @@ describe('Async pipeline: gateway -> SQS -> event processor -> Control', () => {
   afterAll(async () => {
     await processor.stop();
     await gw.server.stop();
-    await proxy.close();
     await control.app.close();
     await queue.drop();
     await db.drop();
@@ -97,22 +95,6 @@ describe('Async pipeline: gateway -> SQS -> event processor -> Control', () => {
     expect(await one('SELECT status FROM station.connector WHERE station_id = $1 AND connector_id = 2', [stationId])).toEqual({ status: 'Charging' });
     const outcomes = await db.pool.query("SELECT outcome FROM messaging.inbox WHERE idempotency_key LIKE $1 ORDER BY processed_at", [`%:${stationId}:%`]);
     expect(outcomes.rows.map((r) => r.outcome)).toEqual(['applied', 'stale']);
-    c.close();
-  });
-
-  it('Control down, then up: the event is retried with backoff and processed', async () => {
-    const { stationId, c } = await connect();
-    proxy.setDown(true);
-    const before = proxy.hits();
-    try {
-      await c.call('StatusNotification', { connectorId: 3, errorCode: 'NoError', status: 'Unavailable' });
-      await vi.waitFor(() => expect(proxy.hits() - before).toBeGreaterThanOrEqual(1), WAIT);
-      expect(await inboxCount(stationId)).toBe(0);
-    } finally {
-      proxy.setDown(false);
-    }
-    await vi.waitFor(async () => expect(await inboxCount(stationId)).toBe(1), WAIT);
-    expect(await one('SELECT status FROM station.connector WHERE station_id = $1 AND connector_id = 3', [stationId])).toEqual({ status: 'Unavailable' });
     c.close();
   });
 
@@ -191,17 +173,6 @@ describe('Async pipeline: gateway -> SQS -> event processor -> Control', () => {
       expect(dlq.some((e) => e.eventType === 'StopTransaction' && e.payload.transactionId === tx)).toBe(true);
     }, WAIT);
     expect(await one('SELECT meter_stop_wh FROM session.charging_session WHERE transaction_id = $1', [tx])).toEqual({ meter_stop_wh: '3000' });
-    c.close();
-  });
-
-  it('an event for an unknown transaction is retried, then dead-lettered after maxReceiveCount (ADR 0006 F2)', async () => {
-    const { stationId, c } = await connect();
-    expect((await c.call('StopTransaction', { transactionId: 987654, meterStop: 1, timestamp: '2026-12-02T12:00:00Z' }))[2]).toEqual({});
-    await vi.waitFor(async () => {
-      const dlq = await dlqBodies();
-      expect(dlq.some((e) => e.stationId === stationId && e.eventType === 'StopTransaction')).toBe(true);
-    }, { timeout: 20_000, interval: 200 });
-    expect(await inboxCount(stationId)).toBe(0); // nothing was recorded; a redrive after the Start lands would apply it
     c.close();
   });
 

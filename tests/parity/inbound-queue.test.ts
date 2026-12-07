@@ -40,6 +40,8 @@ describe('inbound queue configuration parity (rule E1)', () => {
     for (const attr of ['VisibilityTimeout', 'ReceiveMessageWaitTimeSeconds', 'MessageRetentionPeriod', 'RedrivePolicy']) {
       expect(sqs).toContain(attr);
     }
+    // The one opt-in exception (a lower maxReceiveCount) must stay documented next to the code that allows it.
+    expect(sqs).toMatch(/Parity exception \(rule E1\), opt-in per queue: `maxReceiveCount`/);
   });
 
   it('docker-compose mounts the local queue configuration into ElasticMQ', () => {
