@@ -29,6 +29,7 @@ import { StationAlreadyExistsError } from '@csms/domain-stations';
 import { ConflictingEventError, decodeSessionCursor, UnknownTransactionError } from '@csms/domain-sessions';
 import {
   PgAccessRepository,
+  PgAuthorizationEvidenceRepository,
   PgCommandRepository,
   PgInboundEventRepository,
   PgSessionReadRepository,
@@ -77,13 +78,17 @@ function isDependencyFailure(err: unknown): boolean {
 export function buildApp(deps: {
   pool: Pool;
   config: Pick<ControlConfig, 'internalApiToken' | 'operatorApiToken' | 'policy' | 'idTagPepper'> &
-    Partial<Pick<ControlConfig, 'commandTimings'>>;
+    Partial<Pick<ControlConfig, 'commandTimings' | 'authorizationEvidenceWindowMs'>>;
   logger: Logger;
   clock?: () => Date;
 }): FastifyInstance {
   const { pool, config, logger } = deps;
   const service = new StationService(new PgStationRepository(pool), config.policy, deps.clock);
-  const access = new AccessService(new PgAccessRepository(pool), new IdTagHasher(config.idTagPepper));
+  const access = new AccessService(new PgAccessRepository(pool), new IdTagHasher(config.idTagPepper), {
+    evidence: new PgAuthorizationEvidenceRepository(pool),
+    ...(config.authorizationEvidenceWindowMs !== undefined && { evidenceWindowMs: config.authorizationEvidenceWindowMs }),
+    ...(deps.clock && { clock: deps.clock }),
+  });
   const timings = config.commandTimings ?? DEFAULT_COMMAND_TIMINGS;
   const observation = { matchWindowMs: timings.matchWindowMs, clock: deps.clock ?? (() => new Date()) };
   const sessions = new SessionService(new PgSessionRepository(pool), access, logger, observation);
@@ -204,6 +209,13 @@ export function buildApp(deps: {
     const result = await service.recordConnectivity(stationId, body);
     if (!result) {
       return reply.code(404).send({ error: { code: 'not_found', message: 'Station not found' } });
+    }
+    if (body.event === 'disconnected') {
+      // Best effort: the evidence of a closed connection can never match a start on another connection, and it expires
+      // by itself. Failing the report would only make the gateway retry a disconnect that already happened.
+      await access.invalidateEvidence(stationId, body.connectionId).catch((err: unknown) =>
+        req.log.warn({ stationId, err: err instanceof Error ? err.message : String(err) }, 'could not close authorization evidence'),
+      );
     }
     return result;
   });

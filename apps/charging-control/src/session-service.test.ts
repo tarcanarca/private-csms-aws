@@ -36,7 +36,7 @@ class FakeSessions implements SessionRepository {
 }
 
 const accessRepo = (accepted: boolean): AccessRepository => ({
-  findTagForAuthorization: async () => (accepted ? { blocked: false, driverActive: true } : null),
+  findTagForAuthorization: async () => (accepted ? { blocked: false, driverActive: true, driverId: '0a1b2c3d-4e5f-4a6b-8c7d-8e9f0a1b2c3d', driverGroupToken: '4A6B8C7D8E9F0A1B2C3D' } : null),
   createDriver: async () => ({}) as DriverView,
   getDriver: async () => null,
   listDrivers: async () => [],

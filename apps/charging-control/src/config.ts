@@ -1,5 +1,6 @@
 import { MIN_PEPPER_BYTES } from '@csms/domain-access';
 import { DEFAULT_COMMAND_TIMINGS, type CommandTimings } from '@csms/domain-commands';
+import { DEFAULT_RESERVATION_TIMINGS } from '@csms/domain-reservations';
 import { DEFAULT_STATION_POLICY, type StationPolicy } from '@csms/domain-stations';
 
 export interface ControlConfig {
@@ -13,6 +14,8 @@ export interface ControlConfig {
   idTagPepper: string;
   /** Remote command timings (ADR 0008). Control uses the TTL, match window and stale-dispatch threshold. */
   commandTimings: CommandTimings;
+  /** How long a successful OCPP 2.0.1 Authorize stays usable as evidence for a tokenless Started (ADR 0009 D7). */
+  authorizationEvidenceWindowMs: number;
 }
 
 function required(env: NodeJS.ProcessEnv, key: string): string {
@@ -54,6 +57,7 @@ export function loadConfig(env: NodeJS.ProcessEnv = process.env): ControlConfig 
       // Default follows the ADR rule: response timeout + 30 s.
       staleDispatchThresholdMs: intFrom(env, 'COMMAND_STALE_DISPATCH_MS', responseTimeoutMs + 30_000),
     },
+    authorizationEvidenceWindowMs: intFrom(env, 'AUTHORIZATION_EVIDENCE_WINDOW_MS', DEFAULT_RESERVATION_TIMINGS.authorizationCorrelationMs),
     idTagPepper,
     port: intFrom(env, 'PORT', 8080),
     databaseUrl: required(env, 'DATABASE_URL'),

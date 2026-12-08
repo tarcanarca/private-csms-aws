@@ -7,10 +7,26 @@ import type { AuthorizationStatus } from '@csms/contracts';
 
 export * from './ports.js';
 
-/** What the authorization decision needs to know about an enrolled tag. */
+/** What the authorization decision needs to know about an enrolled tag, and whose tag it is. */
 export interface TagForAuthorization {
   blocked: boolean;
   driverActive: boolean;
+  /** The driver who owns the tag. */
+  driverId: string;
+  /** See `deriveDriverGroupToken`. Pseudonymous: keep it out of ordinary logs. */
+  driverGroupToken: string;
+}
+
+/**
+ * The opaque token a charger knows a driver by in a reservation (ADR 0009 D5): the last 20 hexadecimal characters of
+ * the driver UUID, uppercase. 20 characters is the OCPP 1.6 `idTag` and `parentIdTag` limit.
+ * The database computes the same value as the generated column `access.driver.group_token`; this function documents the
+ * rule and lets tests check the migration against it.
+ */
+export function deriveDriverGroupToken(driverId: string): string {
+  const hex = driverId.replace(/-/g, '');
+  if (!/^[0-9a-fA-F]{32}$/.test(hex)) throw new RangeError('driverId must be a UUID');
+  return hex.slice(12).toUpperCase();
 }
 
 /**

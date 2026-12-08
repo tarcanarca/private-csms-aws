@@ -1,18 +1,34 @@
 import { describe, expect, it } from 'vitest';
-import { IdTagHasher, decideAuthorization, maskIdTag, normalizeIdTag } from './index.js';
+import { IdTagHasher, decideAuthorization, deriveDriverGroupToken, maskIdTag, normalizeIdTag, type TagForAuthorization } from './index.js';
 
 const PEPPER = 'p'.repeat(32);
 
+const identity = { driverId: '0a1b2c3d-4e5f-4a6b-8c7d-8e9f0a1b2c3d', driverGroupToken: '4A6B8C7D8E9F0A1B2C3D' };
+const tagOf = (blocked: boolean, driverActive: boolean): TagForAuthorization => ({ blocked, driverActive, ...identity });
 describe('decideAuthorization', () => {
   it.each([
     ['unknown tag', null, 'Invalid'],
-    ['active driver, unblocked tag', { blocked: false, driverActive: true }, 'Accepted'],
+    ['active driver, unblocked tag', tagOf(false, true), 'Accepted'],
     // FOLLOW-UP(ADR-0006 F1): the next two must become Blocked when that status is introduced.
-    ['blocked tag', { blocked: true, driverActive: true }, 'Invalid'],
-    ['deactivated driver', { blocked: false, driverActive: false }, 'Invalid'],
-    ['blocked tag of a deactivated driver', { blocked: true, driverActive: false }, 'Invalid'],
+    ['blocked tag', tagOf(true, true), 'Invalid'],
+    ['deactivated driver', tagOf(false, false), 'Invalid'],
+    ['blocked tag of a deactivated driver', tagOf(true, false), 'Invalid'],
   ] as const)('%s -> %s', (_name, tag, expected) => {
     expect(decideAuthorization(tag)).toBe(expected);
+  });
+});
+describe('deriveDriverGroupToken (ADR 0009 D5)', () => {
+  it('is the last 20 hexadecimal characters of the UUID, uppercase', () => {
+    expect(deriveDriverGroupToken('0a1b2c3d-4e5f-4a6b-8c7d-8e9f0a1b2c3d')).toBe('4A6B8C7D8E9F0A1B2C3D');
+  });
+  it('fits the OCPP 1.6 idTag limit, is uppercase hex, and differs for the sequential demo drivers', () => {
+    const demo = [1, 2, 3].map((n) => deriveDriverGroupToken(`00000000-0000-4000-8000-00000000000${n}`));
+    expect(new Set(demo).size).toBe(3);
+    for (const t of demo) expect(t).toMatch(/^[0-9A-F]{20}$/);
+  });
+  it('ignores the case of the UUID and rejects anything that is not a UUID', () => {
+    expect(deriveDriverGroupToken('AABBCCDD-EEFF-4A11-8B22-C3D4E5F60718')).toBe(deriveDriverGroupToken('aabbccdd-eeff-4a11-8b22-c3d4e5f60718'));
+    expect(() => deriveDriverGroupToken('not-a-uuid')).toThrow(RangeError);
   });
 });
 

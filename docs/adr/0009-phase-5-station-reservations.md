@@ -39,14 +39,14 @@ Deferred, on purpose, and to be written into [architecture](../architecture.md) 
 ### Identity
 **D4. Operator request.** `POST /api/v1/stations/:stationId/reservations` takes `driverId` and an absolute `expiresAt` and requires `Idempotency-Key`. The driver must exist and be active. No RFID is chosen at creation; any active, unblocked tag of the driver can use the reservation. A driver has at most one conflict-active reservation, at any station.
 
-**D5. Driver group token.** The token sent to the charger is the first 20 hexadecimal characters of the driver UUID, uppercase. It is stored on `access.driver` with a unique constraint, backfilled for existing drivers, and never rotated.
+**D5. Driver group token.** The token sent to the charger is the **last** 20 hexadecimal characters of the driver UUID, uppercase. (Amended in the Task 2 pull request from "first": the first characters of a time-ordered UUID are a timestamp, and the seeded demo drivers differ only in their last characters, so a first-20 token would collide.) It is a generated column of `access.driver`, so existing drivers are backfilled and the previous release can keep inserting drivers. It is stored on `access.driver` with a unique constraint, backfilled for existing drivers, and never rotated.
 - It fits the 1.6 `idTag` and `parentIdTag` limit of 20 characters and the 2.0.1 limit of 36.
 - **Accepted trade-off (owner choice):** it is a stable derivative of the internal driver identifier, not a random value. It is treated as pseudonymous data: sent to the charger, kept out of ordinary logs, outbox bodies, queue messages and Redis. It is returned to a gateway only in the fenced claim response and in an authorization response for an enrolled tag.
-- A unique violation on insert is retried with a new driver UUID.
+- A unique violation on insert is retried with a new driver UUID (about 74 random bits, so a collision is not expected).
 
 **D6. Authorization.** Normal authorization is unchanged: an enrolled, unblocked tag of an active driver is accepted with or without a reservation. When the driver has a consumable reservation at the station, the response also carries the driver group token (`parentIdTag` in 1.6, `groupIdToken` in 2.0.1, also in the 1.6 `StartTransaction` and 2.0.1 `TransactionEvent` responses). An unknown, blocked or inactive tag never receives a token.
 
-**D7. Authorization evidence.** A successful `Authorize` is stored (station, connection, OCPP message id, driver, group token, time, expiry) before the response, idempotent on station, connection and message id. It is valid for a configurable window (default 5 minutes), invalid after the connection closes, and consumed at most once. No raw RFID is stored.
+**D7. Authorization evidence.** A successful OCPP 2.0.1 `Authorize` is stored (station, connection, OCPP message id, driver, group token, time, expiry) before the response, idempotent on station, connection and message id. 1.6 stores nothing, because `StartTransaction` always carries the idTag (clarified in the Task 2 pull request). If the row cannot be stored the call fails (fail closed). It is valid for a configurable window (default 5 minutes), invalid after the connection closes, and consumed at most once. No raw RFID is stored. Old rows are not deleted yet; a retention sweep is a follow-up.
 
 ### Protocol and capability
 **D8. Mapping (to be verified, see below).**

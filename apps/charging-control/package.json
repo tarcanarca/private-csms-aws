@@ -21,6 +21,7 @@
     "pg": "^8.13.0",
     "@csms/domain-access": "*",
     "@csms/domain-sessions": "*",
-    "@csms/domain-commands": "*"
+    "@csms/domain-commands": "*",
+    "@csms/domain-reservations": "*"
   }
 }
