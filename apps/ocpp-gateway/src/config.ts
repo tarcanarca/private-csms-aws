@@ -15,6 +15,10 @@ export interface GatewayConfig {
   commandClaimTimeoutMs: number;
   /** How long a CSMS-initiated CALL waits for the station's response (ADR 0008; also drives Control's stale-dispatch default). */
   commandResponseTimeoutMs: number;
+  /** How long the post-boot reservation capability probe waits for the station (ADR 0009 D9). It can delay a remote command by at most this long. */
+  reservationProbeTimeoutMs: number;
+  /** Reporting a probe result to Control. */
+  capabilityReportTimeoutMs: number;
   /** SQS queue for async inbound events (csms-<env>-inbound). */
   inboundQueueUrl: string;
   awsRegion: string;
@@ -79,6 +83,8 @@ export function loadConfig(env: NodeJS.ProcessEnv = process.env): GatewayConfig 
     connectivityTimeoutMs: int(env, 'CONNECTIVITY_TIMEOUT_MS', 2_000),
     commandClaimTimeoutMs: int(env, 'COMMAND_CLAIM_TIMEOUT_MS', 5_000),
     commandResponseTimeoutMs: int(env, 'COMMAND_RESPONSE_TIMEOUT_MS', 30_000),
+    reservationProbeTimeoutMs: int(env, 'RESERVATION_PROBE_TIMEOUT_MS', 10_000),
+    capabilityReportTimeoutMs: int(env, 'CAPABILITY_REPORT_TIMEOUT_MS', 3_000),
     inboundQueueUrl,
     awsRegion,
     sqsEndpoint: env['SQS_ENDPOINT'] || undefined,

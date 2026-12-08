@@ -5,6 +5,10 @@
  * so the lock cannot be taken outside a transaction.
  */
 import type {
+  OcppVersion,
+  ReservationCapabilityReport,
+  ReservationCapabilityResult,
+  ReservationCapabilityView,
   BootDecision,
   BootRequest,
   ConnectivityEvent,
@@ -45,4 +49,37 @@ export interface StationRepository {
    * returns `superseded`. Other events return `{ recorded: true }`.
    */
   recordConnectivity(stationId: string, event: ConnectivityEvent): Promise<ConnectivityResult | null>;
+}
+
+/**
+ * What the capacity calculation needs to know about a station's slots (ADR 0009 D3). Raw facts only: the rules that turn
+ * them into slots and remaining capacity live in `@csms/domain-reservations`.
+ */
+export interface CapacityFacts {
+  /** From the last accepted boot. Null before the first one, and then there are no slots. */
+  protocolVersion: OcppVersion | null;
+  /** OCPP 1.6 connectors seen so far, with their last status. */
+  connectors: Array<{ connectorId: number; status: string | null }>;
+  /** OCPP 2.0.1 connectors on EVSEs seen so far, with their last status. */
+  evseConnectors: Array<{ evseId: number; connectorId: number; status: string | null }>;
+  /** Ids of the slots with an Active session: 1.6 connector ids, or 2.0.1 EVSE ids. */
+  occupiedSlotIds: number[];
+  /** Latest status time among the connectors above. Null when none has a status. */
+  observedAt: string | null;
+}
+
+/** Reservation capability and slot facts of a station (ADR 0009 D3, D9). Separate from StationRepository on purpose. */
+export interface StationCapabilityRepository {
+  /**
+   * Stores the probe report and, when it is applicable, makes it the station's current capability, in one transaction.
+   * Idempotent on (station, connection, OCPP message id). Null when the station does not exist.
+   * - A report from a connection that is not the station's current one is kept as evidence only (`applied: false`).
+   * - A failed probe updates the probe health but never the last observation.
+   * - A probe older than the last applied one changes nothing.
+   */
+  recordReservationCapability(stationId: string, report: ReservationCapabilityReport): Promise<ReservationCapabilityResult | null>;
+  /** `Unknown` with no observation when the station was never probed (or does not exist). */
+  getReservationCapability(stationId: string): Promise<ReservationCapabilityView>;
+  /** Null when the station does not exist. */
+  getCapacityFacts(stationId: string): Promise<CapacityFacts | null>;
 }

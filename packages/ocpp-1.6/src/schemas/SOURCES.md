@@ -29,4 +29,7 @@ TODO before production: diff these files against the OCA package. Files added in
 | RemoteStartTransactionResponse.json | 63aefad83ae23a9044e087692463efacc5f8086fe25f5e824417c9ea6bbb54e0 |
 | RemoteStopTransaction.json | d16df879894d00e4478eb6037eb4f1caf0a9d9edebefa7aff6160d88352aefdc |
 | RemoteStopTransactionResponse.json | a846b40b409bc6901d75afeccac0f79f0f7bb73a2a868c13a45db5a73ad0b22f |
+| GetConfiguration.json | c1a593916a0531c1b2443d037cb194207399e6bdf10dc44b323b2f8d011ff858 |
+| GetConfigurationResponse.json | 841369d8d0b2bef38c505bf11e83fbf9a6466030dd95643536a3c733431c37a7 |
+The GetConfiguration files (Phase 5, outbound capability probe) were retrieved from the same source on 2026-12-08. Method check: the same download of `Heartbeat.json` reproduces the recorded hash above.
 `tests/protocol/schema-provenance.test.ts` fails if a hash changes.

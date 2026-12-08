@@ -1,11 +1,13 @@
 import { createSqsClient, SqsInboundPublisher } from '@csms/messaging';
 import { createLogger } from '@csms/observability';
+import { ReservationCapabilityProbe } from './capability-probe.js';
 import { CommandDelivery } from './command-delivery.js';
 import { loadConfig } from './config.js';
 import { ConnectivityReporter } from './connectivity-reporter.js';
 import { HttpControlClient } from './control-client.js';
+import { OutboundCalls } from './outbound-calls.js';
 import { createRedisOwnership } from './ownership.js';
-import { GatewayServer } from './server.js';
+import { GatewayServer, type GatewayHooks } from './server.js';
 
 const logger = createLogger('ocpp-gateway');
 const config = loadConfig();
@@ -17,6 +19,7 @@ const control = new HttpControlClient(config.controlBaseUrl, config.internalApiT
   transactionEventMs: config.transactionEventTimeoutMs,
   connectivityMs: config.connectivityTimeoutMs,
   claimMs: config.commandClaimTimeoutMs,
+  capabilityMs: config.capabilityReportTimeoutMs,
 });
 const publisher = new SqsInboundPublisher(
   createSqsClient({ region: config.awsRegion, ...(config.sqsEndpoint && { endpoint: config.sqsEndpoint }) }),
@@ -27,11 +30,18 @@ const reporter = new ConnectivityReporter(control, logger, { throttleMs: config.
 // Without REDIS_URL the gateway runs without ownership: no lease, no wakeups, no command delivery.
 const ownership = config.redisUrl ? createRedisOwnership({ config, reporter, logger }) : undefined;
 if (!ownership) logger.warn('REDIS_URL not set: running without leases, wakeups or command delivery');
-const server = new GatewayServer(config, control, publisher, logger, () => new Date(), reporter, ownership);
+// Commands and the capability probe share one CALL queue per station.
+const calls = new OutboundCalls();
+const hooks: GatewayHooks = {};
+const server = new GatewayServer(config, control, publisher, logger, () => new Date(), reporter, ownership, hooks);
 const delivery = new CommandDelivery(server, control, publisher, logger, {
   gatewayInstanceId: config.gatewayInstanceId,
   commandResponseTimeoutMs: config.commandResponseTimeoutMs,
+  calls,
 });
+// The probe does not need Redis: it runs for every accepted boot (ADR 0009 D9).
+const probe = new ReservationCapabilityProbe(server, control, logger, { responseTimeoutMs: config.reservationProbeTimeoutMs, calls });
+hooks.onBootAccepted = (stationId, connectionId) => void probe.probe(stationId, connectionId);
 ownership?.bindDelivery(delivery);
 await ownership?.start();
 const port = await server.start();

@@ -28,4 +28,7 @@ The four Request{Start,Stop}Transaction files (Phase 4, outbound) were retrieved
 | RequestStartTransactionResponse.json | f960372d52127a6f4873e9d43f12ed6a5d09c4c6f176af6ca9ebd9b374251e5e |
 | RequestStopTransactionRequest.json | a46d8edd43494273bb2ab3db15709afc09bc45f317576eaef66e8a34182432bf |
 | RequestStopTransactionResponse.json | 3990f1ea7a91498a82e88a3ad4bda622d5c5e5e480c49ac2cf114f666ffad39b |
+| GetVariablesRequest.json | 56a846c519d63050c2f26784cb2cb72f71faf3bf0361b03767df1466059fbe43 |
+| GetVariablesResponse.json | fc8b53526a83b896b67d1ba93056527a0ef96dd7c900acc39f830c03019d8612 |
+The GetVariables files (Phase 5, outbound capability probe) were retrieved from the same source on 2026-12-08. Method check: the same download of `HeartbeatRequest.json` reproduces the recorded hash above.
 `tests/protocol/schema-provenance.test.ts` fails if a hash changes.

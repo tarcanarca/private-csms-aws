@@ -19,11 +19,15 @@ import {
   ClaimedCommandSchema,
   ClaimRejectionCodeSchema,
   InternalCommandListSchema,
+  ReservationCapabilityResultSchema,
+  type ReservationCapabilityReport,
+  type ReservationCapabilityResult,
   type ClaimCommandRequest,
   type ClaimedCommand,
   type InternalCommandView,
 } from '@csms/contracts';
 
+import type { CapabilityReportPort } from './capability-probe.js';
 /** The only way the gateway talks to the domain. Everything else is protocol work. */
 export interface ControlPort {
   /** Resolves false for bad credentials; throws ControlUnavailableError when no decision could be obtained. */
@@ -55,7 +59,7 @@ export class ControlUnavailableError extends Error {
   }
 }
 
-export class HttpControlClient implements ControlPort, ConnectivityPort {
+export class HttpControlClient implements ControlPort, ConnectivityPort, CapabilityReportPort {
   constructor(
     private readonly baseUrl: string,
     private readonly token: string,
@@ -67,6 +71,7 @@ export class HttpControlClient implements ControlPort, ConnectivityPort {
       transactionEventMs?: number;
       connectivityMs?: number;
       claimMs?: number;
+      capabilityMs?: number;
     },
   ) {}
 
@@ -141,6 +146,16 @@ export class HttpControlClient implements ControlPort, ConnectivityPort {
     return parsed.data;
   }
 
+  async reportReservationCapability(stationId: string, report: ReservationCapabilityReport): Promise<ReservationCapabilityResult> {
+    const body = await this.post(
+      `/internal/stations/${encodeURIComponent(stationId)}/reservation-capability`,
+      report,
+      this.timeouts.capabilityMs ?? 3_000,
+    );
+    const parsed = ReservationCapabilityResultSchema.safeParse(body);
+    if (!parsed.success) throw new ControlUnavailableError('Control returned an invalid capability result');
+    return parsed.data;
+  }
   private async post(path: string, payload: unknown, timeoutMs: number): Promise<unknown> {
     return this.readOk(await this.fetchControl('POST', path, payload, timeoutMs));
   }
