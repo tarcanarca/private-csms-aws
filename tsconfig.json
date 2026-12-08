@@ -39,6 +39,9 @@
     },
     {
       "path": "apps/charging-event-processor"
+    },
+    {
+      "path": "apps/command-reconciliation-coordinator"
     }
   ]
 }

@@ -6,6 +6,8 @@ TF_DIR="${TF_DIR:-$REPO_ROOT/infrastructure/terraform/environments/dev}"
 DB_IDENTIFIER="${DB_IDENTIFIER:-csms-dev}"      # modules/database: identifier = var.name = local.name
 ECS_CLUSTER="${ECS_CLUSTER:-csms-dev}"          # aws_ecs_cluster.this
 ECS_SERVICES="${ECS_SERVICES:-ocpp-gateway charging-control charging-event-processor}"
+# Provisioned after the three above (Phase 4). Optional until its Terraform is applied: coordinator_provisioned.
+COORDINATOR="${COORDINATOR:-command-reconciliation-coordinator}"
 POLL_SECONDS="${POLL_SECONDS:-15}"
 DB_TIMEOUT_SECONDS="${DB_TIMEOUT_SECONDS:-1500}"
 
@@ -70,7 +72,24 @@ wait_db_status() { # $1 = wanted status
   done
 }
 
+# True when the coordinator ECS service exists and is ACTIVE. False when it does not exist yet. The CD role is only
+# allowed to touch services Terraform knows about, so before the apply the call is denied rather than reporting MISSING;
+# that also counts as "not provisioned". Any other error stops the script.
+coordinator_provisioned() {
+  local out
+  # shellcheck disable=SC2016 # backticks are JMESPath literals, not shell
+  if out="$(aws_cli ecs describe-services --cluster "$ECS_CLUSTER" --services "$COORDINATOR" \
+    --query 'services[?status==`ACTIVE`] | [0].serviceName' --output text 2>&1)"; then
+    [[ "$out" == "$COORDINATOR" ]]
+  elif grep -q AccessDenied <<<"$out"; then
+    return 1
+  else
+    die "cannot check service $COORDINATOR: $out"
+  fi
+}
 wait_ecs_stable() {
+  local services="$ECS_SERVICES"
+  coordinator_provisioned && services="$services $COORDINATOR"
   # shellcheck disable=SC2086
-  aws_cli ecs wait services-stable --cluster "$ECS_CLUSTER" --services $ECS_SERVICES
+  aws_cli ecs wait services-stable --cluster "$ECS_CLUSTER" --services $services
 }

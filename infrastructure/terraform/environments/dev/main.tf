@@ -4,7 +4,10 @@ locals {
   ecs_desired_count = var.paused ? 0 : var.ecs_desired_count
   nat_gateway_count = var.paused ? 0 : 1
   inbound_queue     = jsondecode(file("${path.module}/../../../config/inbound-queue.json"))
+  command_queue     = jsondecode(file("${path.module}/../../../config/command-queue.json"))
   redis             = jsondecode(file("${path.module}/../../../config/redis.json"))
+  # ElastiCache has TLS in transit (modules/cache default), so clients use rediss://. Locally it is plain redis://.
+  redis_url = "rediss://${module.redis.endpoint}:${module.redis.port}"
 }
 
 module "network" {
@@ -22,7 +25,7 @@ resource "aws_ecs_cluster" "this" {
 }
 
 resource "aws_ecr_repository" "app" {
-  for_each             = toset(["ocpp-gateway", "charging-control", "charging-event-processor"])
+  for_each             = toset(["ocpp-gateway", "charging-control", "charging-event-processor", "command-reconciliation-coordinator"])
   name                 = each.key
   image_tag_mutability = "IMMUTABLE"
   image_scanning_configuration { scan_on_push = true }
@@ -34,6 +37,9 @@ resource "aws_secretsmanager_secret" "internal_api_token" { name = "${local.name
 resource "aws_secretsmanager_secret" "operator_api_token" { name = "${local.name}/operator-api-token" }
 # HMAC key for RFID tags (ADR 0006). At least 32 bytes. Changing it invalidates every enrolled tag.
 resource "aws_secretsmanager_secret" "idtag_pepper" { name = "${local.name}/idtag-pepper" }
+# Connection URL of the least-privilege PostgreSQL role csms_coordinator (migration 0009, ADR 0008). The migration
+# creates the role NOLOGIN; its password and this URL are set out of band: docs/ENVIRONMENTS.md section 8.1.
+resource "aws_secretsmanager_secret" "coordinator_database_url" { name = "${local.name}/coordinator-database-url" }
 
 # Async inbound OCPP events: gateway -> queue -> event processor -> Control (ADR 0006 Q).
 # Shared with the local ElasticMQ queue and the test queues (environment parity rule E1, docs/ENVIRONMENTS.md).
@@ -47,14 +53,24 @@ module "inbound_queue" {
   dlq_message_retention_seconds = local.inbound_queue.dlqMessageRetentionSeconds
 }
 
+# Coordinator jobs (ADR 0008): wakeup and retry until a command leaves Queued. Same rule E1 sharing as above.
+module "command_queue" {
+  source                        = "../../modules/queue"
+  name                          = "${local.name}-command-work"
+  visibility_timeout_seconds    = local.command_queue.visibilityTimeoutSeconds
+  receive_wait_time_seconds     = local.command_queue.receiveWaitTimeSeconds
+  max_receive_count             = local.command_queue.maxReceiveCount
+  message_retention_seconds     = local.command_queue.messageRetentionSeconds
+  dlq_message_retention_seconds = local.command_queue.dlqMessageRetentionSeconds
+}
 # Gateway lease and wakeup routing hints (ADR 0008). Shared with the local container and test Redis (rule E1).
-# Reachable from the gateway only until the command coordinator (a later task) exists; add its security group then.
+# Reachable from the gateway and the command coordinator.
 module "redis" {
   source                     = "../../modules/cache"
   name                       = "${local.name}-redis"
   vpc_id                     = module.network.vpc_id
   subnet_ids                 = module.network.private_subnet_ids
-  ingress_security_group_ids = [module.gateway.security_group_id]
+  ingress_security_group_ids = [module.gateway.security_group_id, module.coordinator.security_group_id]
   engine_version             = local.redis.engineVersion
   parameter_group_family     = local.redis.parameterGroupFamily
   node_type                  = local.redis.nodeType
@@ -83,7 +99,7 @@ module "internal_alb" {
   certificate_arn            = var.internal_certificate_arn
   target_port                = 8080
   ingress_cidrs              = var.internal_client_cidrs
-  ingress_security_group_ids = [module.gateway.security_group_id, module.processor.security_group_id]
+  ingress_security_group_ids = [module.gateway.security_group_id, module.processor.security_group_id, module.coordinator.security_group_id]
 }
 
 # Private zone for exactly one host, so it does not shadow other records under the parent domain.
@@ -126,6 +142,7 @@ module "gateway" {
     DRAIN_TIMEOUT_MS        = "20000"
     INBOUND_QUEUE_URL       = module.inbound_queue.url
     AWS_REGION              = var.region
+    REDIS_URL               = local.redis_url
   }
   # Enqueue-before-ack: send only.
   task_role_policy_statements = [{
@@ -192,12 +209,43 @@ module "processor" {
   }]
 }
 
+# Worker without a listener or load balancer (health on 9100 is for local use). Reaches Control through the internal
+# ALB, the database as the least-privilege role csms_coordinator, the command-work queue and Redis. No inbound queue.
+module "coordinator" {
+  source             = "../../modules/ecs-service"
+  name               = "command-reconciliation-coordinator"
+  region             = var.region
+  cluster_arn        = aws_ecs_cluster.this.arn
+  vpc_id             = module.network.vpc_id
+  subnet_ids         = module.network.private_subnet_ids
+  image              = var.coordinator_image
+  desired_count      = local.ecs_desired_count
+  egress_dependency  = module.network.egress_ready
+  stop_timeout       = 30
+  log_retention_days = var.log_retention_days
+  environment = {
+    CONTROL_BASE_URL  = "https://${var.internal_hostname}"
+    COMMAND_QUEUE_URL = module.command_queue.url
+    AWS_REGION        = var.region
+    REDIS_URL         = local.redis_url
+  }
+  secrets = {
+    INTERNAL_API_TOKEN       = aws_secretsmanager_secret.internal_api_token.arn
+    COORDINATOR_DATABASE_URL = aws_secretsmanager_secret.coordinator_database_url.arn # value set out of band
+  }
+  # Outbox publisher sends, the job consumer receives; GetQueueAttributes serves the startup RedrivePolicy check.
+  task_role_policy_statements = [{
+    sid       = "CommandWork"
+    actions   = ["sqs:SendMessage", "sqs:ReceiveMessage", "sqs:DeleteMessage", "sqs:ChangeMessageVisibility", "sqs:GetQueueAttributes"]
+    resources = [module.command_queue.arn]
+  }]
+}
 module "database" {
   source                     = "../../modules/database"
   name                       = local.name
   vpc_id                     = module.network.vpc_id
   subnet_ids                 = module.network.private_subnet_ids
-  ingress_security_group_ids = [module.control.security_group_id]
+  ingress_security_group_ids = [module.control.security_group_id, module.coordinator.security_group_id]
   multi_az                   = var.db_multi_az
 }
 
@@ -211,5 +259,9 @@ output "database_url_app" {
 output "database_master_secret_arn" { value = module.database.master_secret_arn }
 output "inbound_queue_url" { value = module.inbound_queue.url }
 output "inbound_dlq_url" { value = module.inbound_queue.dlq_url }
+output "command_queue_url" { value = module.command_queue.url }
+output "command_queue_arn" { value = module.command_queue.arn }
+output "command_dlq_url" { value = module.command_queue.dlq_url }
 output "idtag_pepper_secret_arn" { value = aws_secretsmanager_secret.idtag_pepper.arn }
+output "coordinator_database_url_secret_arn" { value = aws_secretsmanager_secret.coordinator_database_url.arn }
 output "redis_endpoint" { value = module.redis.endpoint }

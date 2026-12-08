@@ -1,11 +1,14 @@
 import type { AddressInfo } from 'node:net';
 import { buildApp } from '@csms/charging-control';
-import type { Pool } from '@csms/persistence';
+import { Coordinator, HttpControlClient as CoordinatorControlClient, OutboxPublisher, SweepRunner, createJobHandler, createRedis } from '@csms/command-reconciliation-coordinator';
+import { DEFAULT_COMMAND_TIMINGS, type CommandTimings } from '@csms/domain-commands';
+import { createPool, type Pool } from '@csms/persistence';
 import { createLogger, type Logger } from '@csms/observability';
 import { createEventHandler, HttpControlEventsClient } from '@csms/charging-event-processor';
-import { PublishUnavailableError, QueueConsumer, SqsInboundPublisher, createSqsClient, type InboundPublisher } from '@csms/messaging';
+import { PublishUnavailableError, QueueConsumer, SqsInboundPublisher, WakeupPublisher, createSqsClient, readLease, type InboundPublisher, type MessageMeta } from '@csms/messaging';
 import { CommandDelivery, ConnectivityReporter, GatewayServer, HttpControlClient, createRedisOwnership, type GatewayConfig } from '@csms/ocpp-gateway';
 import type { FastifyInstance } from 'fastify';
+import { coordinatorLoginUrl } from './db.js';
 
 export const INTERNAL_TOKEN = 'test-internal-token';
 export const OPERATOR_TOKEN = 'test-operator-token';
@@ -45,7 +48,7 @@ export function gatewayConfig(over: Partial<GatewayConfig> & { controlBaseUrl: s
 
 export async function startControl(
   pool: Pool,
-  opts: { logger?: Logger } = {},
+  opts: { logger?: Logger; commandTimings?: Partial<CommandTimings> } = {},
 ): Promise<{ app: FastifyInstance; url: string }> {
   const app = buildApp({
     pool,
@@ -55,6 +58,7 @@ export async function startControl(
       operatorApiToken: OPERATOR_TOKEN,
       policy: { heartbeatIntervalSeconds: 300, retryIntervalSeconds: 60 },
       idTagPepper: TEST_PEPPER,
+      commandTimings: { ...DEFAULT_COMMAND_TIMINGS, ...opts.commandTimings },
     },
   });
   await app.listen({ port: 0, host: '127.0.0.1' });
@@ -141,6 +145,74 @@ export function startProcessor(
   };
 }
 
+export interface StartedCoordinator {
+  /** The Coordinator's own pool, logged in as `csms_coordinator`. */
+  pool: Pool;
+  /** Every job the consumer received, in order (recorded before the handler runs). */
+  jobs: Array<{ body: string; meta: MessageMeta }>;
+  stop(): Promise<void>;
+}
+/**
+ * The real Coordinator classes (OutboxPublisher, job consumer with createJobHandler, SweepRunner) in-process, wired like
+ * apps/command-reconciliation-coordinator/src/main.ts: the database through a pool that logs in as the least-privilege
+ * role `csms_coordinator`, Control over HTTP, the command-work test queue, Redis for leases and wakeups.
+ * Parity exceptions (rule E1): outbox poll 100 ms and sweep interval 200 ms (production 1 s and 15 s); the job
+ * consumer long-polls for 1 s and retries after 1 s (production 20 s, backoff from 2 s); leases are read through the
+ * per-test Redis key prefix, which the gateway under test must also use (main.ts uses no prefix); the role has a
+ * test password (coordinatorLoginUrl). The queue itself is configured like production.
+ */
+export async function startCoordinator(o: {
+  databaseUrl: string;
+  controlBaseUrl: string;
+  commandQueueUrl: string;
+  sqsEndpoint: string;
+  redisUrl: string;
+  redisKeyPrefix: string;
+  outboxPollMs?: number;
+  sweepIntervalMs?: number;
+}): Promise<StartedCoordinator> {
+  const pool = createPool(await coordinatorLoginUrl(o.databaseUrl), 2);
+  const sqs = createSqsClient({ region: 'elasticmq', endpoint: o.sqsEndpoint });
+  const control = new CoordinatorControlClient(o.controlBaseUrl, INTERNAL_TOKEN, 3_000);
+  const redis = createRedis(o.redisUrl, 1_000, logger);
+  const jobs: StartedCoordinator['jobs'] = [];
+  const inner = createJobHandler({
+    control,
+    leases: { read: (stationId) => readLease(redis, stationId, o.redisKeyPrefix) },
+    wakeups: new WakeupPublisher(redis),
+    logger,
+  });
+  const loops: ConstructorParameters<typeof Coordinator>[0] = [
+    { name: 'outbox', loop: new OutboxPublisher(pool, sqs, o.commandQueueUrl, logger, { batch: 50, pollMs: o.outboxPollMs ?? 100, sendTimeoutMs: 3_000 }) },
+    { name: 'sweep', loop: new SweepRunner(control, logger, o.sweepIntervalMs ?? 200) },
+    {
+      name: 'jobs',
+      loop: new QueueConsumer(
+        sqs,
+        (body, meta) => {
+          jobs.push({ body, meta });
+          return inner(body, meta);
+        },
+        logger,
+        { queueUrl: o.commandQueueUrl, waitTimeSeconds: 1, backoffBaseSeconds: 1, backoffMaxSeconds: 1 },
+      ),
+    },
+  ];
+  const coordinator = new Coordinator(
+    loops,
+    { ready: false, draining: false },
+    [
+      async () => {
+        await redis.quit().catch(() => redis.disconnect());
+      },
+      () => pool.end(),
+      async () => sqs.destroy(),
+    ],
+    logger,
+  );
+  coordinator.start();
+  return { pool, jobs, stop: () => coordinator.stop() };
+}
 export function operator(controlUrl: string) {
   const call = (method: string, path: string, body?: unknown, token = OPERATOR_TOKEN) =>
     fetch(controlUrl + path, {

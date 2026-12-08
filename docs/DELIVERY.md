@@ -18,8 +18,8 @@ Triggers: push to `main` and every pull request. Default permissions: `contents:
 |---|---|---|---|
 | `node` | PR, main | `npm ci`, `npm run typecheck`, `npm run lint`, `npm run test:unit`, `npm run test:integration` | Node 22, npm cache, service containers Postgres 16 (`postgres:16-alpine`, host port 5433) and ElasticMQ (`softwaremill/elasticmq-native`, port 9324) for integration tests. |
 | `terraform` | PR, main | `terraform fmt -check -recursive infrastructure/terraform`, `terraform init -backend=false`, `terraform validate` | Terraform 1.9.8. Validates `environments/dev` only. No backend, no plan, no apply. |
-| `images` | PR, main | buildx build of `ocpp-gateway`, `charging-control` and `charging-event-processor` for `linux/amd64`, no push | Proves every image builds for the platform ECS runs. |
-| `publish` | main (push) only, after `node`, `terraform` and `images` | Builds the three images and pushes `<account>.dkr.ecr.<region>.amazonaws.com/<app>:<sha7>` | `<sha7>` is `git rev-parse --short=7 HEAD`. Skips the push when the tag already exists, because the ECR repositories are immutable. Signs in as the IAM user `csms-dev-github-actions` (repository secrets) and assumes the role `csms-dev-github-ecr-push`. Only runs for pushes to `main` (job condition). |
+| `images` | PR, main | buildx build of `ocpp-gateway`, `charging-control`, `charging-event-processor` and `command-reconciliation-coordinator` for `linux/amd64`, no push | Proves every image builds for the platform ECS runs. |
+| `publish` | main (push) only, after `node`, `terraform` and `images` | Builds the images (the same four) and pushes `<account>.dkr.ecr.<region>.amazonaws.com/<app>:<sha7>` | `<sha7>` is `git rev-parse --short=7 HEAD`. Skips the push when the tag already exists, because the ECR repositories are immutable. Signs in as the IAM user `csms-dev-github-actions` (repository secrets) and assumes the role `csms-dev-github-ecr-push`. Only runs for pushes to `main` (job condition). The coordinator is pushed only once its ECR repository exists: until the Phase 4 Terraform is applied, the existence check sees `RepositoryNotFoundException` or `AccessDeniedException` (the push role has no permission on a repository that does not exist) for that one app, logs a notice and skips it; the other three apps still fail on those errors. |
 
 ### 1.2 `cd` (`.github/workflows/cd.yml`)
 
@@ -37,10 +37,10 @@ scripts/deploy-dev.sh --tag 3f2a9c1             # deploys
 
 Steps of the script, in order:
 
-1. **Preflight.** All three images exist in ECR for the tag. All three ECS services (`ocpp-gateway`, `charging-control`, `charging-event-processor`) are `ACTIVE` with `desiredCount > 0` (a paused `dev` fails here, see [DEV-PAUSE-RESUME](DEV-PAUSE-RESUME.md)).
+1. **Preflight.** First, the optional `command-reconciliation-coordinator` service is looked up: if it is not `ACTIVE` (or the deploy role is not yet allowed to see it, which is the case before the Phase 4 Terraform apply), the script logs `skipping coordinator: not provisioned` and the rest is the three-service deploy. All images (three, or four with the coordinator) exist in ECR for the tag. All ECS services (`ocpp-gateway`, `charging-control`, `charging-event-processor`, and the coordinator when provisioned) are `ACTIVE` with `desiredCount > 0` (a paused `dev` fails here, see [DEV-PAUSE-RESUME](DEV-PAUSE-RESUME.md)).
 2. **Register.** For each service, copy the latest ACTIVE task definition revision of the family, replace only the container image, register it as a new revision.
 3. **Migrate (required).** Run `node apps/charging-control/dist/migrate.js` as a one-off Fargate task on the new `charging-control` revision, with the service's network configuration. The task output is printed. The step fails unless the container exits with code 0. On failure no service is updated.
-4. **Update.** `update-service` for `charging-control`, `ocpp-gateway` and `charging-event-processor`, in that order, with the new revisions. The desired count is not changed.
+4. **Update.** `update-service` for `charging-control`, `ocpp-gateway`, `charging-event-processor` and, when provisioned, `command-reconciliation-coordinator`, in that order, with the new revisions. The desired count is not changed.
 5. **Wait.** Wait until each service's new deployment reports `COMPLETED` and the services are stable. The step fails if a deployment is `FAILED` (circuit breaker rollback) or the wait times out (1200 s).
 
 Not in `cd`: Terraform, smoke tests, production. The smoke tests (`npm run smoke:dev` for OCPP 1.6, `tests/smoke/phase2-dev.ts`; `npm run smoke:dev:201` for OCPP 2.0.1, `tests/smoke/phase3-dev.ts`) are run by hand after a deploy. Phase 3 adds no environment variable, secret or Terraform change, so it needs no rollout steps beyond a normal deploy (the migrations `0006` and `0007` run in the `cd` migration step).
@@ -110,7 +110,7 @@ Automated today:
 - Unit tests (`npm run test:unit`).
 - Integration tests with real PostgreSQL (`npm run test:integration`).
 - `terraform fmt -check` and `terraform validate` for `dev`.
-- Docker image build for all three apps.
+- Docker image build for all four apps.
 
 Review gates:
 

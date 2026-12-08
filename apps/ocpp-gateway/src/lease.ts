@@ -1,23 +1,16 @@
 import type { Redis } from 'ioredis';
+import { leaseKey } from '@csms/messaging';
 
 /**
  * Station ownership lease (ADR 0008, Redis ownership). Redis holds only a routing hint; the fencing epoch itself
  * lives in PostgreSQL. Key: `<prefix>csms:lease:{stationId}`, a hash {gatewayInstanceId, connectionId, epoch} with a
  * PX TTL. The braces are a Redis Cluster hash tag. Every key a script touches is passed through KEYS.
  */
-export const LEASE_KEY_NAMESPACE = 'csms:lease:';
-
-export function leaseKey(stationId: string, keyPrefix = ''): string {
-  return `${keyPrefix}${LEASE_KEY_NAMESPACE}{${stationId}}`;
-}
+// The key layout and the read side (`leaseKey`, `readLease`, `Lease`) live in @csms/messaging so the Coordinator can use them
+// without importing the gateway. Re-exported here for existing imports.
+export { leaseKey, readLease, LEASE_KEY_NAMESPACE, type Lease } from '@csms/messaging';
 
 export type RenewResult = 'ok' | 'superseded' | 'missing';
-
-export interface Lease {
-  gatewayInstanceId: string;
-  connectionId: string;
-  epoch: number;
-}
 
 // KEYS[1] lease key; ARGV: gatewayInstanceId, connectionId, epoch, ttlMs.
 // Writes when the key is missing or holds a LOWER epoch. The same connection re-registering the same epoch is
@@ -93,12 +86,4 @@ export class LeaseManager {
   async release(stationId: string, connectionId: string): Promise<boolean> {
     return (await this.cmd.csmsLeaseRelease(leaseKey(stationId, this.prefix), connectionId)) === 1;
   }
-}
-
-/** For the Coordinator: who owns the station right now, or null when no lease exists. */
-export async function readLease(redis: Redis, stationId: string, keyPrefix = ''): Promise<Lease | null> {
-  const h = await redis.hgetall(leaseKey(stationId, keyPrefix));
-  const epoch = Number(h['epoch']);
-  if (!h['gatewayInstanceId'] || !h['connectionId'] || !Number.isInteger(epoch)) return null;
-  return { gatewayInstanceId: h['gatewayInstanceId'], connectionId: h['connectionId'], epoch };
 }

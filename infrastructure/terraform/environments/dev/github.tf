@@ -9,9 +9,10 @@ locals {
   account_id    = data.aws_caller_identity.current.account_id
   ecr_repo_arns = [for r in aws_ecr_repository.app : r.arn]
   ecs_services = {
-    gateway   = module.gateway
-    control   = module.control
-    processor = module.processor
+    gateway     = module.gateway
+    control     = module.control
+    processor   = module.processor
+    coordinator = module.coordinator
   }
 }
 

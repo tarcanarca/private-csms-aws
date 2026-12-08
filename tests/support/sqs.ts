@@ -13,16 +13,21 @@ import { createSqsClient } from '@csms/messaging';
 export const SQS_ENDPOINT = process.env['TEST_SQS_ENDPOINT'] ?? 'http://127.0.0.1:9324';
 export const SQS_REGION = 'elasticmq';
 
-/** Production inbound queue settings (environment parity rule E1, docs/ENVIRONMENTS.md). */
-export const INBOUND_QUEUE_CONFIG = JSON.parse(
-  readFileSync(new URL('../../infrastructure/config/inbound-queue.json', import.meta.url), 'utf8'),
-) as {
+interface QueueConfig {
   visibilityTimeoutSeconds: number;
   receiveWaitTimeSeconds: number;
   maxReceiveCount: number;
   messageRetentionSeconds: number;
   dlqMessageRetentionSeconds: number;
-};
+}
+/** Production inbound queue settings (environment parity rule E1, docs/ENVIRONMENTS.md). */
+export const INBOUND_QUEUE_CONFIG = JSON.parse(
+  readFileSync(new URL('../../infrastructure/config/inbound-queue.json', import.meta.url), 'utf8'),
+) as QueueConfig;
+/** Production command-work queue settings (Coordinator jobs, ADR 0008; rule E1). */
+export const COMMAND_QUEUE_CONFIG = JSON.parse(
+  readFileSync(new URL('../../infrastructure/config/command-queue.json', import.meta.url), 'utf8'),
+) as QueueConfig;
 
 export interface TestQueue {
   client: SQSClient;
@@ -37,7 +42,8 @@ export interface TestQueue {
 }
 
 /**
- * Fresh queue + DLQ per test file, configured like production from infrastructure/config/inbound-queue.json.
+ * Fresh queue + DLQ per test file, configured like production from infrastructure/config/inbound-queue.json (default) or
+ * command-queue.json (`config: 'command'`).
  * Fails loudly (does not skip) if ElasticMQ is unreachable.
  *
  * Parity exceptions (rule E1): a random name per test file, so parallel test files do not share messages;
@@ -47,8 +53,11 @@ export interface TestQueue {
  * tests that check where a poison message ends up (DLQ routing), not how often it is retried: each extra receive
  * costs one backoff of at least 1 s (SQS visibility is whole seconds). Tests of retry behaviour keep the default.
  */
-export async function createTestQueue(opts: { maxReceiveCount?: number } = {}): Promise<TestQueue> {
-  const cfg = { ...INBOUND_QUEUE_CONFIG, maxReceiveCount: opts.maxReceiveCount ?? INBOUND_QUEUE_CONFIG.maxReceiveCount };
+export async function createTestQueue(
+  opts: { config?: 'inbound' | 'command'; maxReceiveCount?: number } = {},
+): Promise<TestQueue> {
+  const base = opts.config === 'command' ? COMMAND_QUEUE_CONFIG : INBOUND_QUEUE_CONFIG;
+  const cfg = { ...base, maxReceiveCount: opts.maxReceiveCount ?? base.maxReceiveCount };
   const client = createSqsClient({ region: SQS_REGION, endpoint: SQS_ENDPOINT });
   const name = `csms-test-${randomBytes(5).toString('hex')}`;
   let dlqUrl: string;
