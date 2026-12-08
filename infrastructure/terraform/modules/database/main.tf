@@ -60,7 +60,7 @@ locals {
   name  = "csms-db"
 
   # urlencode matters: generated passwords can contain characters like : / ? # @
-  database_url = "postgres://${urlencode(local.creds.username)}:${urlencode(local.creds.password)}@${aws_db_instance.this.address}:${aws_db_instance.this.port}/${aws_db_instance.this.db_name}"
+  database_url = "postgres://${urlencode(local.creds.username)}:${urlencode(local.creds.password)}@${aws_db_instance.this.address}:${aws_db_instance.this.port}/${aws_db_instance.this.db_name}?sslmode=no-verify"
 }
 
 # Store the composed URL in your own secret so it isn't a plaintext env var

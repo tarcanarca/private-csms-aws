@@ -7,7 +7,7 @@ DB_IDENTIFIER="${DB_IDENTIFIER:-csms-dev}"      # modules/database: identifier =
 ECS_CLUSTER="${ECS_CLUSTER:-csms-dev}"          # aws_ecs_cluster.this
 ECS_SERVICES="${ECS_SERVICES:-ocpp-gateway charging-control charging-event-processor}"
 # Provisioned after the three above (Phase 4). Optional until its Terraform is applied: coordinator_provisioned.
-COORDINATOR="${COORDINATOR:-command-reconciliation-coordinator}"
+COORDINATOR="${COORDINATOR:-comm-recon-coordinator}"
 POLL_SECONDS="${POLL_SECONDS:-15}"
 DB_TIMEOUT_SECONDS="${DB_TIMEOUT_SECONDS:-1500}"
 
