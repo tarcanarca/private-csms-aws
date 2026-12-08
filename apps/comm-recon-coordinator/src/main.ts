@@ -19,7 +19,7 @@ const EXPECTED_MAX_RECEIVE_COUNT = 5;
 const REDIS_COMMAND_TIMEOUT_MS = 1_000;
 
 const config = loadConfig();
-const logger = createLogger('command-reconciliation-coordinator') // level from LOG_LEVEL;
+const logger = createLogger('comm-recon-coordinator') // level from LOG_LEVEL;
 const sqs: SQSClient = createSqsClient({ region: config.awsRegion, ...(config.sqsEndpoint && { endpoint: config.sqsEndpoint }) });
 const control = new HttpControlClient(config.controlBaseUrl, config.internalApiToken, config.controlTimeoutMs);
 const health = new HealthServer();

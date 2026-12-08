@@ -31,7 +31,7 @@ entrypoint() {
     control) echo apps/charging-control/dist/main.js ;;
     gateway) echo apps/ocpp-gateway/dist/main.js ;;
     processor) echo apps/charging-event-processor/dist/main.js ;;
-    coordinator) echo apps/command-reconciliation-coordinator/dist/main.js ;;
+    coordinator) echo apps/comm-recon-coordinator/dist/main.js ;;
   esac
 }
 

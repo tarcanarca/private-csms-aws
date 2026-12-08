@@ -118,7 +118,7 @@ Only values found in the repository are listed.
 | CloudWatch log retention | Not applicable | 30 days | To be decided | `modules/ecs-service` |
 
 ### 8.1 Coordinator in `dev`: security, IAM, secret and one-off steps
-Defined in `environments/dev/main.tf` (`module "coordinator"`), applied 2026-12-08. The ECS service, ECR repository, task and container are named `comm-recon-coordinator` (Terraform name prefixes must stay short); the code lives in `apps/command-reconciliation-coordinator`.
+Defined in `environments/dev/main.tf` (`module "coordinator"`), applied 2026-12-08. The ECS service, ECR repository, task, container and the app directory `apps/comm-recon-coordinator` share the name `comm-recon-coordinator` (Terraform name prefixes must stay short).
 - **Network.** The service has no listener and no load balancer; its security group has no ingress and the same allow-all egress as the other services. It is added to the ingress of the database security group (5432), the Redis security group (6379) and the internal ALB (so it can call Control, as the gateway and processor do). Nothing else was opened.
 - **IAM (task role).** `sqs:SendMessage`, `ReceiveMessage`, `DeleteMessage`, `ChangeMessageVisibility` and `GetQueueAttributes` on `csms-dev-command-work` only. No access to the inbound queue or to either dead-letter queue. The execution role reads only the two secrets below.
 - **Secrets.** `csms-dev/internal-api-token` (shared with the gateway and processor) and `csms-dev/coordinator-database-url` (container only, value set out of band).

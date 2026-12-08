@@ -1,6 +1,6 @@
 import type { AddressInfo } from 'node:net';
 import { buildApp } from '@csms/charging-control';
-import { Coordinator, HttpControlClient as CoordinatorControlClient, OutboxPublisher, SweepRunner, createJobHandler, createRedis } from '@csms/command-reconciliation-coordinator';
+import { Coordinator, HttpControlClient as CoordinatorControlClient, OutboxPublisher, SweepRunner, createJobHandler, createRedis } from '@csms/comm-recon-coordinator';
 import { DEFAULT_COMMAND_TIMINGS, type CommandTimings } from '@csms/domain-commands';
 import { createPool, type Pool } from '@csms/persistence';
 import { createLogger, type Logger } from '@csms/observability';
@@ -155,7 +155,7 @@ export interface StartedCoordinator {
 }
 /**
  * The real Coordinator classes (OutboxPublisher, job consumer with createJobHandler, SweepRunner) in-process, wired like
- * apps/command-reconciliation-coordinator/src/main.ts: the database through a pool that logs in as the least-privilege
+ * apps/comm-recon-coordinator/src/main.ts: the database through a pool that logs in as the least-privilege
  * role `csms_coordinator`, Control over HTTP, the command-work test queue, Redis for leases and wakeups.
  * Parity exceptions (rule E1): outbox poll 100 ms and sweep interval 200 ms (production 1 s and 15 s); the job
  * consumer long-polls for 1 s and retries after 1 s (production 20 s, backoff from 2 s); leases are read through the

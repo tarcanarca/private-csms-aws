@@ -287,7 +287,7 @@ csms/
 │   ├── ocpp-gateway/
 │   ├── charging-control/
 │   ├── charging-event-processor/
-│   └── command-reconciliation-coordinator/
+│   └── comm-recon-coordinator/
 ├── packages/
 │   ├── ocpp-1.6/
 │   ├── ocpp-2.0.1/
