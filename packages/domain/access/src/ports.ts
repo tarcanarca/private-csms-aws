@@ -24,6 +24,40 @@ export class TagAlreadyEnrolledError extends Error {
   }
 }
 
+/** A successful OCPP 2.0.1 Authorize, remembered for a tokenless `TransactionEvent Started` on the same connection (ADR 0009 D7). */
+export interface NewAuthorizationEvidence {
+  stationId: string;
+  connectionId: string;
+  ocppMessageId: string;
+  driverId: string;
+  driverGroupToken: string;
+  authorizedAt: string;
+  expiresAt: string;
+}
+
+export interface StoredAuthorizationEvidence extends NewAuthorizationEvidence {
+  id: string;
+  consumedAt: string | null;
+  consumedSessionId: string | null;
+  /** Set when the connection closed. */
+  invalidatedAt: string | null;
+}
+
+/** The raw tag is never part of the evidence. */
+export interface AuthorizationEvidenceRepository {
+  /**
+   * Idempotent on (station, connection, OCPP message id): a resend returns the row stored first, unchanged, and
+   * `created` is false. Resolves only after the row is committed.
+   */
+  record(evidence: NewAuthorizationEvidence): Promise<{ evidence: StoredAuthorizationEvidence; created: boolean }>;
+  /** Rows of one connection that are not consumed, not invalidated and not yet expired at `now`, oldest first. */
+  listOpen(stationId: string, connectionId: string, now: string): Promise<StoredAuthorizationEvidence[]>;
+  /** Marks the row consumed by `sessionId`. False when it was already consumed, invalidated or expired. At most one caller wins. */
+  consume(id: string, sessionId: string, now: string): Promise<boolean>;
+  /** Closes every open row of the connection (it disconnected). Returns how many rows were closed. */
+  invalidateForConnection(stationId: string, connectionId: string, now: string): Promise<number>;
+}
+
 export interface AccessRepository {
   createDriver(displayName: string): Promise<DriverView>;
   getDriver(id: string): Promise<DriverView | null>;

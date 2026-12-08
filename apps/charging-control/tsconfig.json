@@ -33,6 +33,9 @@
     },
     {
       "path": "../../packages/domain/commands"
+    },
+    {
+      "path": "../../packages/domain/reservations"
     }
   ]
 }

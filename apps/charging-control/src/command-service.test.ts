@@ -63,7 +63,7 @@ class FakeCommands implements CommandRepository {
 }
 
 const accessRepo = (tag: { blocked: boolean; driverActive: boolean } | null): AccessRepository => ({
-  findTagForAuthorization: async () => tag,
+  findTagForAuthorization: async () => (tag ? { ...tag, driverId: '0a1b2c3d-4e5f-4a6b-8c7d-8e9f0a1b2c3d', driverGroupToken: '4A6B8C7D8E9F0A1B2C3D' } : null),
   createDriver: async () => ({}) as DriverView,
   getDriver: async () => null,
   listDrivers: async () => [],

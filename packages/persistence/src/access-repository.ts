@@ -44,6 +44,8 @@ const tagView = (r: TagRow): IdTagView => ({
   createdAt: r.created_at.toISOString(),
 });
 
+/** Attempts to create a driver whose group token is unique. */
+const GROUP_TOKEN_ATTEMPTS = 3;
 const UUID = /^[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$/i;
 
 /** Optimistic update (L2). Zero rows means either missing or a stale version; one extra read tells which. */
@@ -72,11 +74,21 @@ export class PgAccessRepository implements AccessRepository {
   constructor(private readonly pool: Pool) {}
 
   async createDriver(displayName: string): Promise<DriverView> {
-    const { rows } = await this.pool.query<DriverRow>(
-      `INSERT INTO access.driver (display_name) VALUES ($1) RETURNING ${DRIVER_COLUMNS}`,
-      [displayName],
-    );
-    return driverView(rows[0]!);
+    // The group token is the last 20 hex characters of the new UUID (generated column). A collision is not expected
+    // (about 74 random bits); if it happens the insert gets a new UUID (ADR 0009 D5).
+    for (let attempt = 1; ; attempt++) {
+      try {
+        const { rows } = await this.pool.query<DriverRow>(
+          `INSERT INTO access.driver (display_name) VALUES ($1) RETURNING ${DRIVER_COLUMNS}`,
+          [displayName],
+        );
+        return driverView(rows[0]!);
+      } catch (err) {
+        const e = err as { code?: string; constraint?: string };
+        if (e.code === '23505' && e.constraint === 'driver_group_token_unique' && attempt < GROUP_TOKEN_ATTEMPTS) continue;
+        throw err;
+      }
+    }
   }
 
   async getDriver(id: string): Promise<DriverView | null> {
@@ -134,12 +146,13 @@ export class PgAccessRepository implements AccessRepository {
   }
 
   async findTagForAuthorization(tagHash: string): Promise<TagForAuthorization | null> {
-    const { rows } = await this.pool.query<{ blocked: boolean; active: boolean }>(
-      `SELECT t.blocked, d.active FROM access.id_tag t JOIN access.driver d ON d.id = t.driver_id
+    const { rows } = await this.pool.query<{ blocked: boolean; active: boolean; driver_id: string; group_token: string }>(
+      `SELECT t.blocked, d.active, d.id AS driver_id, d.group_token FROM access.id_tag t JOIN access.driver d ON d.id = t.driver_id
         WHERE t.tag_hmac = $1`,
       [tagHash],
     );
-    return rows[0] ? { blocked: rows[0].blocked, driverActive: rows[0].active } : null;
+    const r = rows[0];
+    return r ? { blocked: r.blocked, driverActive: r.active, driverId: r.driver_id, driverGroupToken: r.group_token } : null;
   }
 
   /** Demo seeding only: create or reset a driver and its tag to a known state. */

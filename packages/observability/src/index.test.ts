@@ -21,6 +21,12 @@ describe('createLogger redaction', () => {
     for (const raw of ['RAW1', 'RAW2', 'RAW3', 'RAW4']) expect(out).not.toContain(raw);
     expect(out).toContain('[redacted]');
   });
+  it('redacts the driver group token (ADR 0009 D5)', () => {
+    const { lines, logger } = capture();
+    logger.info({ driverGroupToken: 'GRP1', evidence: { driverGroupToken: 'GRP2' }, a: { b: { driverGroupToken: 'GRP3' } }, groupToken: 'GRP4', driver: { groupToken: 'GRP5' } }, 'x');
+    const out = lines.join('');
+    for (const raw of ['GRP1', 'GRP2', 'GRP3', 'GRP4', 'GRP5']) expect(out).not.toContain(raw);
+  });
   it('redacts passwords and authorization headers', () => {
     const { lines, logger } = capture();
     logger.info({ password: 'pw', req: { headers: { authorization: 'Bearer t' } } }, 'x');

@@ -36,8 +36,9 @@ Coordinator publishes the outbox to the command-work queue, and an unknown outco
 resolved by matching charger observations. `Reset` and `ChangeAvailability` are not built, and commands are never
 resent. ADR 0008 is **Accepted**. Phases 2, 3 and 4 are **deployed to
 dev**, including Redis (ElastiCache) and the Coordinator (Terraform applied 2026-12-08).
-Phase 5 (station-level reservations) is **in progress**: ADR 0009 is Proposed and only the pure domain rules exist
-(`packages/domain/reservations`); nothing is persisted, exposed or dispatched yet. Offline RFID authorization lists and
+Phase 5 (station-level reservations) is **in progress**: ADR 0009 is Proposed. The pure domain rules exist
+(`packages/domain/reservations`), every driver has a group token, and a successful OCPP 2.0.1 Authorize is stored as
+evidence; no reservation is persisted, exposed or dispatched yet. Offline RFID authorization lists and
 Driver API authentication are deferred. Phases 6 and later are **not built yet**. See ADR 0001, ADR 0006, ADR 0007,
 ADR 0008 and ADR 0009.
 

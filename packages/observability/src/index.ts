@@ -23,6 +23,12 @@ export function createLogger(
         '*.*.idTag',
         'payload.idTag',
         'req.body.idTag',
+        // Driver group token (ADR 0009 D5): pseudonymous, kept out of ordinary logs.
+        'driverGroupToken',
+        '*.driverGroupToken',
+        '*.*.driverGroupToken',
+        'groupToken',
+        '*.groupToken',
       ],
       censor: '[redacted]',
     },
