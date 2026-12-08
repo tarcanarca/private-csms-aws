@@ -35,8 +35,11 @@ fencing epoch lives in PostgreSQL, Redis holds only a lease and wakeup routing h
 Coordinator publishes the outbox to the command-work queue, and an unknown outcome becomes `Indeterminate` and is
 resolved by matching charger observations. `Reset` and `ChangeAvailability` are not built, and commands are never
 resent. ADR 0008 is **Accepted**. Phases 2, 3 and 4 are **deployed to
-dev**, including Redis (ElastiCache) and the Coordinator (Terraform applied 2026-12-08). Phases 5 and later are **not built
-yet**. See ADR 0001, ADR 0006, ADR 0007 and ADR 0008.
+dev**, including Redis (ElastiCache) and the Coordinator (Terraform applied 2026-12-08).
+Phase 5 (station-level reservations) is **in progress**: ADR 0009 is Proposed and only the pure domain rules exist
+(`packages/domain/reservations`); nothing is persisted, exposed or dispatched yet. Offline RFID authorization lists and
+Driver API authentication are deferred. Phases 6 and later are **not built yet**. See ADR 0001, ADR 0006, ADR 0007,
+ADR 0008 and ADR 0009.
 
 ## Layout
 
@@ -50,6 +53,7 @@ packages/ocpp-1.6        Frames, error codes, OCA JSON schemas, 1.6 <-> canonica
 packages/ocpp-2.0.1      2.0.1 frames, error codes, OCA JSON schemas, 2.0.1 <-> canonical adapters
 packages/domain/stations Pure station rules and repository port (no I/O)
 packages/domain/access   Drivers, RFID tags, authorization decision, repository port
+packages/domain/reservations Reservation state, slot capacity, admission, session matching, repository port (ADR 0009)
 packages/domain/sessions Charging sessions, stop/meter/status rules, repository ports
 packages/messaging       SQS publisher port and long-polling consumer (AWS SDK v3)
 packages/persistence     pg pool, transactions, migrator, SQL migrations, repositories

@@ -14,10 +14,11 @@ An ADR records one architecture decision, its context and its consequences. New 
 | 0006 | Phase 2 decisions (authorized session, OCPP 1.6J) | Accepted | [0006-phase-2-authorized-session.md](0006-phase-2-authorized-session.md) |
 | 0007 | Phase 3 decisions (OCPP 2.0.1) | Accepted | [0007-phase-3-ocpp-201.md](0007-phase-3-ocpp-201.md) |
 | 0008 | Phase 4 decisions (outbound operations) | Accepted | [0008-phase-4-outbound-operations.md](0008-phase-4-outbound-operations.md) |
+| 0009 | Phase 5 decisions (station-level reservations) | Proposed | [0009-phase-5-station-reservations.md](0009-phase-5-station-reservations.md) |
 
 ADR 0001 has a different shape from the others. It is a single document that collects several Phase 0/1 decisions
 (ambiguity resolutions and open owner decisions) and uses a one-line `Status:` header instead of the
-Status / Date / Deciders / Context sections defined in the template. ADRs 0002 to 0008 follow the template.
+Status / Date / Deciders / Context sections defined in the template. ADRs 0002 to 0009 follow the template.
 
 ## Numbering rule
 

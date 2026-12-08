@@ -48,7 +48,7 @@ One independently deployed domain API/application with **internal modules**, not
 | Station Management | Charging stations, EVSEs, connectors, capabilities, settings, domain connectivity state |
 | Access & Authorization | Internal drivers, RFID credentials, access policy, revocation, desired charger-local allowlists |
 | Sessions | Starts/ends, transaction sequence and dedup rules, meter readings, energy, reconciliation state |
-| Reservations | Requested EVSE/connector, expiry, logical conflict control, charger confirmation |
+| Reservations | Station-level slot for a driver, expiry, capacity and per-driver conflict control, charger confirmation (ADR 0009) |
 | Remote Operations | Commands, attempts, expiry, acknowledgments, observed completion, indeterminate outcomes |
 | Operational Incidents | Charger faults, stale sessions, unavailable EVSEs, incident lifecycle and resolution |
 
@@ -175,7 +175,7 @@ Return protocol time without waiting for domain HTTP. Keep operational connectiv
 - `Driver`, `RFIDCredential`, `AccessPolicy`: only internal authorized identities; explicit credential states/revocation.
 - `ChargingSession`: internal UUID, station/EVSE/connector linkage, charger-side external transaction ID, state, energy, evidence/completeness flags.
 - `SessionEvent`: immutable incoming observations, protocol metadata, payload reference/hash, transaction ordering data.
-- `Reservation`: requested resource, driver/credential, expiry, desired state, physical enforcement state.
+- `Reservation`: station, driver, expiry, lifecycle (Active, Consumed, Cancelled, Expired), charger enforcement state (Pending, Confirmed, Rejected, Unknown, CancelPending, Cancelled). No connector or EVSE: the charger assigns it ([ADR 0009](adr/0009-phase-5-station-reservations.md)).
 - `RemoteCommand`, `CommandAttempt`: desired operation, TTL, target, state, connection epoch, delivery acknowledgment, observed outcome.
 - `OperationalIncident`: station/session/command issue, severity, detection/acknowledgment/resolution timestamps.
 - `InboxRecord`, `OutboxRecord`: idempotent consumption and transactional publication.
@@ -215,9 +215,13 @@ Gateway instance holds actual sockets in memory. Redis records `{stationId, gate
 
 ### Reservations and offline behavior
 
-Reserve a specific connector/EVSE, not an arbitrary station. Validate conflicts with a DB constraint/transaction, create desired reservation with configurable expiry, persist command/outbox, dispatch OCPP `ReserveNow` to online station. If offline, keep `Pending` and attempt dispatch on reconnection before expiry. Mark `Confirmed` **only after charger acceptance**; otherwise retain `Pending`/`Unknown`/`Rejected` and expose the distinction. Cancel/expire stale work. Offline reservations cannot guarantee physical availability until accepted by the charger. OCPP `ReserveNow` is not a rich future-slot scheduling protocol; sophisticated slot planning remains out of scope.
+**Revised by [ADR 0009](adr/0009-phase-5-station-reservations.md) (Proposed).** A reservation holds one slot of a station for a driver. The CSMS does not pick the connector or EVSE: OCPP 1.6J sends connector `0` and OCPP 2.0.1 omits `evseId`, and the charger assigns the physical point when the driver arrives. Remaining capacity is the usable discovered slots, minus slots occupied by active sessions, minus conflict-active reservations. A driver has at most one conflict-active reservation. The operator supplies `driverId` and an absolute expiry; a future Driver API derives `driverId` from the authenticated subject instead of accepting it from the caller.
+
+Persist the desired reservation with its `ReserveNow` work and outbox row in one transaction. Creation is allowed while the station is offline, using the last known capability and capacity, and the response says the availability is unconfirmed. After a reconnect the gateway refreshes reservation capability first and dispatches only if it is still supported. Mark `Confirmed` **only after charger acceptance**; otherwise retain `Pending`, `Unknown` or `Rejected` and expose the distinction. `ReserveNow` and `CancelReservation` are never resent once claimed; an ambiguous result stays `Unknown` until evidence arrives or the original expiry passes, which is when the charger releases the reservation. The charger recognises the driver's real RFID through an opaque driver group token (`parentIdTag` in 1.6, `groupIdToken` in 2.0.1) returned in the authorization response, and a started session consumes the reservation in its own transaction. `ReserveNow` is not a rich future-slot scheduling protocol; slot planning remains out of scope.
 
 ### Offline RFID authorization
+
+**Deferred (ADR 0009 D1):** not built in Phase 5. The design below stays as the intent for a later phase.
 
 Authorized RFID credentials may be provisioned to supported chargers' local authorization lists, allowing offline initiation. Central revocation while a charger is disconnected **cannot be immediately enforced**. Persist desired list version and per-station synchronization status; retry updates upon reconnection; track `Pending`/`Applied`/`Failed` or equivalent; expose risk/incident if stale. Charger-specific feature support must be detected/tested; avoid assuming every charger supports local lists. Do not log raw RFID credentials.
 
@@ -325,12 +329,13 @@ A local test harness can emulate chargers and failures, but it is **not an archi
 | 2. Authorized session | Driver/RFID model, 1.6 Authorize/StartTransaction, meter/stop async pipeline, inbox/outbox | One consistent session; duplicate async input causes no duplicate effects; lost sync response recovery |
 | 3. OCPP 2.0.1 | Boot, Authorize, TransactionEvent Started sync, Updated/Ended, seqNo gaps | Ordered projection and incomplete-state detection; version-independent session read API |
 | 4. Outbound operations | Command state machine, outbox, work SQS, Redis gateway ownership/lease, live delivery | Correct owner receives job; stale owner fenced; ambiguous outcomes safely tracked |
-| 5. Reservations & offline RFID | ReserveNow, expiry, reconnect synchronization, local auth list provisioning | Pending offline reservation reconciles correctly; offline token use and stale-revocation risk explicit |
+| 5. Reservations (offline RFID lists deferred) | Station-level ReserveNow/CancelReservation, capability discovery, capacity and expiry, offline-pending creation with reconnect dispatch, driver-group authorization, reservation consumption by sessions | Pending offline reservation dispatches once after reconnect, and reconciles correctly; capacity is never exceeded by concurrent requests; ambiguous results are tracked, never resent (ADR 0009). Offline RFID authorization lists and their stale-revocation risk move to a later phase |
 | 6. Operations | Domain incidents, reconciliation, OTEL metrics/logs/traces, alarms | Incidents persist, traces join gateway/worker/domain, queue/DLQ issues visible |
 | 7. Resilience & scale | Load tests to 10k sockets / 5k concurrent sessions, deployment draining, Redis/RDS/SQS faults | Evidence-based capacity plan and documented recovery behavior |
 
 **Status (2026-12-04):** Phases 0 to 4 are built. Phase 3 decisions, including the deliberately deferred late authorization in `TransactionEvent` (`Updated` with `idToken`), are in [ADR 0007](adr/0007-phase-3-ocpp-201.md); the gate is checked by `tests/integration/phase3-acceptance.test.ts`.
-**Phase 4 status:** Phase 4 is built (RemoteStart/RemoteStop and 2.0.1 RequestStart/RequestStopTransaction; fencing epoch `station.connection_epoch` in PostgreSQL; Redis lease only as a routing hint; Coordinator with outbox publisher, command-work consumer and sweep; `Indeterminate` tracking). Decisions are in [ADR 0008](adr/0008-phase-4-outbound-operations.md), which is **Accepted**. `Reset` and `ChangeAvailability` are not built, and commands are never resent. Phases 2, 3 and 4 are deployed to dev, including Redis and the Coordinator (Terraform applied 2026-12-08). Phases 5 and later are not built.
+**Phase 5 status:** in progress. [ADR 0009](adr/0009-phase-5-station-reservations.md) is Proposed and the pure reservation rules exist (`packages/domain/reservations`: state machine, capacity, admission, matching). Nothing is persisted, exposed or dispatched yet. Offline RFID authorization lists, Driver API authentication, future-dated and connector-specific reservations are deliberately out of this phase.
+**Phase 4 status:** Phase 4 is built (RemoteStart/RemoteStop and 2.0.1 RequestStart/RequestStopTransaction; fencing epoch `station.connection_epoch` in PostgreSQL; Redis lease only as a routing hint; Coordinator with outbox publisher, command-work consumer and sweep; `Indeterminate` tracking). Decisions are in [ADR 0008](adr/0008-phase-4-outbound-operations.md), which is **Accepted**. `Reset` and `ChangeAvailability` are not built, and commands are never resent. Phases 2, 3 and 4 are deployed to dev, including Redis and the Coordinator (Terraform applied 2026-12-08). Phase 5 is in progress (see above); later phases are not built.
 
 Avoid implementing every OCPP action at once; each phase should remain runnable and testable. Do not claim 99.9% or scalability without measured evidence.
 
@@ -343,8 +348,8 @@ Avoid implementing every OCPP action at once; each phase should remain runnable 
 3. **Protocol coverage matrix:** Exact OCPP action subset, response schemas, optional feature profiles, charger model capabilities, 2.0.1 `TransactionEvent` authorization-response edge cases and tested OCPP spec edition/errata.
 4. **Sync timeouts and fallbacks:** Budgets for Gateway -> internal ALB -> Control, precise CALLERROR mapping, retries and idempotent responses after lost HTTP response.
 5. **Command state machine:** Per-command TTL, retry safety, response timeout, indeterminate outcomes, connection epoch fencing, reconnect dispatch order.
-6. **Reservation rules:** Only immediate ReserveNow-style reservations or also future scheduled time slots? Duration/expiry rules; conflict policy; driver-facing distinction between pending and charger-confirmed.
-7. **Offline RFID policy:** Local list support requirements, allowed charging during disconnection, credential revocation risk tolerance, re-sync and incident thresholds.
+6. **Reservation rules:** Only immediate ReserveNow-style reservations or also future scheduled time slots? Duration/expiry rules; conflict policy; driver-facing distinction between pending and charger-confirmed. *Resolved for Phase 5 in [ADR 0009](adr/0009-phase-5-station-reservations.md) (Proposed): immediate, station-level, one per driver, expiry bounds from configuration.*
+7. **Offline RFID policy:** Local list support requirements, allowed charging during disconnection, credential revocation risk tolerance, re-sync and incident thresholds. *Deferred by [ADR 0009](adr/0009-phase-5-station-reservations.md) D1.*
 8. **Session completeness policy:** Sequence-gap wait/grace period, stalled-session threshold, energy consistency handling, manual remediation permissions.
 
 **Can start with documented defaults, then validate:**
