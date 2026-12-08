@@ -138,6 +138,9 @@ describe('Phase 4: Command Reconciliation Coordinator (ADR 0008)', () => {
       c.respond(frame[1] as string, { status: 'Accepted' });
       await waitState(commandId, 'Acknowledged');
 
+      // The publisher sends to SQS first and marks published_at in the same transaction afterwards, so
+      // the command can reach Acknowledged before the mark commits. Wait for it instead of reading once.
+      await vi.waitFor(async () => expect((await outbox(commandId))[0]!.published_at).not.toBeNull(), WAIT);
       const rows = await outbox(commandId);
       expect(rows).toHaveLength(1);
       expect(rows[0]!.published_at).not.toBeNull();
