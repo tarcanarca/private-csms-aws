@@ -1,5 +1,5 @@
 #!/usr/bin/env bash
-# Deploy an image tag to DEV: register new task definition revisions, run migrations, update the ECS services (the coordinator only once it is provisioned).
+# Deploy an image tag to DEV: register new task definition revisions, run migrations, update the four ECS services.
 # Used by .github/workflows/cd.yml; can also be run locally (uses the profile from terraform.tfvars, i.e. free-csms).
 # Terraform is not used (ADR 0005). See docs/DELIVERY.md.
 #
@@ -16,7 +16,7 @@ source "$(dirname "${BASH_SOURCE[0]}")/lib/dev-common.sh"
 GATEWAY="ocpp-gateway"
 CONTROL="charging-control"
 PROCESSOR="charging-event-processor"
-# PROCESSOR is the last of the three that always exist; $COORDINATOR (dev-common.sh) is optional, see COORDINATOR_ON.
+COORDINATOR="comm-recon-coordinator"
 MIGRATE_COMMAND='["node","apps/charging-control/dist/migrate.js"]'
 MIGRATE_TIMEOUT_SECONDS="${MIGRATE_TIMEOUT_SECONDS:-600}"
 DEPLOY_TIMEOUT_SECONDS="${DEPLOY_TIMEOUT_SECONDS:-1200}"
@@ -45,42 +45,15 @@ ACCOUNT_ID="$(aws_cli sts get-caller-identity --query Account --output text)" ||
 REGISTRY="$ACCOUNT_ID.dkr.ecr.$AWS_REGION_NAME.amazonaws.com"
 log "Deploying tag '$TAG' to cluster '$ECS_CLUSTER' (account $ACCOUNT_ID, $AWS_REGION_NAME)$($DRY_RUN && echo ' [dry run]')"
 
-# The coordinator exists only after its Terraform is applied (Phase 4). Until then the deploy is exactly the three-service one.
-COORDINATOR_ON=false
-SKIP_COORDINATOR=false # true: provisioned but no image for this tag; wait_ecs_stable (dev-common.sh) then ignores it
-if coordinator_provisioned; then COORDINATOR_ON=true; else log "skipping coordinator: not provisioned"; fi
 # ---- 1. Preflight -------------------------------------------------------------------------------
-APPS=("$GATEWAY" "$CONTROL" "$PROCESSOR")
-COORDINATOR_SKIP_REASON=""
-image_exists() { # $1 = repository; returns 0 present, 2 ImageNotFoundException, dies on any other error
-  local out
-  if ! out="$(aws_cli ecr describe-images --repository-name "$1" --image-ids imageTag="$TAG" 2>&1)"; then
-    grep -q ImageNotFoundException <<<"$out" && return 2
-    die "cannot check image $1:$TAG: $out"
-  fi
-  return 0
-}
+APPS=("$GATEWAY" "$CONTROL" "$PROCESSOR" "$COORDINATOR")
 for app in "${APPS[@]}"; do
-  rc=0
-  image_exists "$app" || rc=$?
-  ((rc == 0)) || die "image $REGISTRY/$app:$TAG does not exist in ECR"
+  if ! out="$(aws_cli ecr describe-images --repository-name "$app" --image-ids imageTag="$TAG" 2>&1)"; then
+    if grep -q ImageNotFoundException <<<"$out"; then die "image $REGISTRY/$app:$TAG does not exist in ECR"; fi
+    die "cannot check image $app:$TAG: $out"
+  fi
   log "image ok: $REGISTRY/$app:$TAG"
 done
-if $COORDINATOR_ON; then
-  # Rollback safety: a tag from before Phase 4 has no coordinator image. Deploying it must still work for the other three
-  # services, so the coordinator is left untouched (it keeps running its current revision).
-  rc=0
-  image_exists "$COORDINATOR" || rc=$?
-  if ((rc == 0)); then
-    APPS+=("$COORDINATOR")
-    log "image ok: $REGISTRY/$COORDINATOR:$TAG"
-  else
-    COORDINATOR_ON=false
-    SKIP_COORDINATOR=true
-    COORDINATOR_SKIP_REASON="no image $REGISTRY/$COORDINATOR:$TAG in ECR (tag predates the coordinator?); its service was left untouched"
-    warn "skipping $COORDINATOR: $COORDINATOR_SKIP_REASON"
-  fi
-fi
 for svc in "${APPS[@]}"; do
   # shellcheck disable=SC2016 # backticks are JMESPath literals, not shell
   desired="$(aws_cli ecs describe-services --cluster "$ECS_CLUSTER" --services "$svc" \
@@ -108,15 +81,13 @@ register() { # $1 = task definition JSON; prints the new revision ARN
 GATEWAY_JSON="$(new_task_definition "$GATEWAY")"
 CONTROL_JSON="$(new_task_definition "$CONTROL")"
 PROCESSOR_JSON="$(new_task_definition "$PROCESSOR")"
-COORDINATOR_JSON=""
-$COORDINATOR_ON && COORDINATOR_JSON="$(new_task_definition "$COORDINATOR")"
+COORDINATOR_JSON="$(new_task_definition "$COORDINATOR")"
 if $DRY_RUN; then
-  [[ -n "$COORDINATOR_SKIP_REASON" ]] && log "dry run: the coordinator would be skipped ($COORDINATOR_SKIP_REASON)"
   log "dry run: would register these task definitions, run migrations on the $CONTROL one, then update the services"
   jq . <<<"$GATEWAY_JSON"
   jq . <<<"$CONTROL_JSON"
   jq . <<<"$PROCESSOR_JSON"
-  $COORDINATOR_ON && jq . <<<"$COORDINATOR_JSON"
+  jq . <<<"$COORDINATOR_JSON"
   exit 0
 fi
 GATEWAY_ARN="$(register "$GATEWAY_JSON")"
@@ -125,11 +96,8 @@ PROCESSOR_ARN="$(register "$PROCESSOR_JSON")"
 log "registered $GATEWAY_ARN"
 log "registered $CONTROL_ARN"
 log "registered $PROCESSOR_ARN"
-COORDINATOR_ARN=""
-if $COORDINATOR_ON; then
-  COORDINATOR_ARN="$(register "$COORDINATOR_JSON")"
-  log "registered $COORDINATOR_ARN"
-fi
+COORDINATOR_ARN="$(register "$COORDINATOR_JSON")"
+log "registered $COORDINATOR_ARN"
 
 # ---- 3. Migrations (required; no service changes unless exit code 0) ---------------------------------
 log "running migrations as a one-off task on $CONTROL_ARN"
@@ -177,7 +145,7 @@ aws_cli ecs update-service --cluster "$ECS_CLUSTER" --service "$CONTROL" --task-
 aws_cli ecs update-service --cluster "$ECS_CLUSTER" --service "$GATEWAY" --task-definition "$GATEWAY_ARN" >/dev/null
 aws_cli ecs update-service --cluster "$ECS_CLUSTER" --service "$PROCESSOR" --task-definition "$PROCESSOR_ARN" >/dev/null
 # After Control (and the migrations), like the other workers.
-$COORDINATOR_ON && aws_cli ecs update-service --cluster "$ECS_CLUSTER" --service "$COORDINATOR" --task-definition "$COORDINATOR_ARN" >/dev/null
+aws_cli ecs update-service --cluster "$ECS_CLUSTER" --service "$COORDINATOR" --task-definition "$COORDINATOR_ARN" >/dev/null
 log "services updated; waiting up to ${DEPLOY_TIMEOUT_SECONDS}s for the rollout"
 
 # ---- 5. Wait for rollout; fail if the circuit breaker rolled back ------------------------------------
@@ -200,17 +168,11 @@ failed=0
 wait_rollout "$CONTROL" "$CONTROL_ARN" || failed=1
 wait_rollout "$GATEWAY" "$GATEWAY_ARN" || failed=1
 wait_rollout "$PROCESSOR" "$PROCESSOR_ARN" || failed=1
-$COORDINATOR_ON && { wait_rollout "$COORDINATOR" "$COORDINATOR_ARN" || failed=1; }
+wait_rollout "$COORDINATOR" "$COORDINATOR_ARN" || failed=1
 if ((failed)); then
   summary "Deployment of $TAG failed or rolled back. Check ECS events for ${APPS[*]} in cluster $ECS_CLUSTER."
   die "deployment of $TAG did not complete (rollback or timeout). Check the ECS service events."
 fi
 wait_ecs_stable # old tasks drained
-log "deployed $TAG: $GATEWAY, $CONTROL and $PROCESSOR are stable"
-summary "Deployed \`$TAG\` to dev: \`$GATEWAY\` ($GATEWAY_ARN), \`$CONTROL\` ($CONTROL_ARN), \`$PROCESSOR\` ($PROCESSOR_ARN). Migrations ran first."
-if $COORDINATOR_ON; then
-  log "$COORDINATOR is stable"
-  summary "Also deployed \`$COORDINATOR\` ($COORDINATOR_ARN)."
-else
-  summary "Skipped \`$COORDINATOR\`: ${COORDINATOR_SKIP_REASON:-not provisioned}."
-fi
+log "deployed $TAG: $GATEWAY, $CONTROL, $PROCESSOR and $COORDINATOR are stable"
+summary "Deployed \`$TAG\` to dev: \`$GATEWAY\` ($GATEWAY_ARN), \`$CONTROL\` ($CONTROL_ARN), \`$PROCESSOR\` ($PROCESSOR_ARN), \`$COORDINATOR\` ($COORDINATOR_ARN). Migrations ran first."

@@ -1,5 +1,6 @@
 # One Dockerfile for every deployable: docker build --build-arg APP=charging-control .
-# APP is one of: ocpp-gateway | charging-control | charging-event-processor | command-reconciliation-coordinator
+# APP is one of: ocpp-gateway | charging-control | charging-event-processor | comm-recon-coordinator
+# (the directory under apps/; it is also the ECR repository, ECS service and container name)
 FROM node:22-alpine AS build
 WORKDIR /repo
 COPY package.json package-lock.json tsconfig.json tsconfig.base.json ./

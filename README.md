@@ -34,8 +34,8 @@ Phase 4 (outbound operations) is implemented: an operator can send `RemoteStart`
 fencing epoch lives in PostgreSQL, Redis holds only a lease and wakeup routing hint, the Command & Reconciliation
 Coordinator publishes the outbox to the command-work queue, and an unknown outcome becomes `Indeterminate` and is
 resolved by matching charger observations. `Reset` and `ChangeAvailability` are not built, and commands are never
-resent. ADR 0008 is still **Proposed** until the owner confirms D5a and D5b. Phases 2, 3 and 4 are **not deployed to
-dev**; the Terraform for Redis and the Coordinator is validated, never applied. Phases 5 and later are **not built
+resent. ADR 0008 is **Accepted**. Phases 2, 3 and 4 are **deployed to
+dev**, including Redis (ElastiCache) and the Coordinator (Terraform applied 2026-12-08). Phases 5 and later are **not built
 yet**. See ADR 0001, ADR 0006, ADR 0007 and ADR 0008.
 
 ## Layout
@@ -44,7 +44,7 @@ yet**. See ADR 0001, ADR 0006, ADR 0007 and ADR 0008.
 apps/ocpp-gateway        WebSocket / OCPP-J adapter (protocol only; no business rules)
 apps/charging-control    Fastify HTTP API; domain modules; owns all DB writes
 apps/charging-event-processor  SQS consumer: inbound queue -> Control /internal/ocpp/events
-apps/command-reconciliation-coordinator  Outbox publisher, command-work job consumer, sweep (ADR 0008)
+apps/comm-recon-coordinator  Outbox publisher, command-work job consumer, sweep (ADR 0008)
 packages/contracts       Version-independent DTOs and event envelopes (zod)
 packages/ocpp-1.6        Frames, error codes, OCA JSON schemas, 1.6 <-> canonical adapters
 packages/ocpp-2.0.1      2.0.1 frames, error codes, OCA JSON schemas, 2.0.1 <-> canonical adapters
@@ -55,7 +55,7 @@ packages/messaging       SQS publisher port and long-polling consumer (AWS SDK v
 packages/persistence     pg pool, transactions, migrator, SQL migrations, repositories
 packages/observability   Structured logger with redaction
 tests/                   protocol (contract), integration, reliability (failure paths), support (charger harness)
-infrastructure/terraform Skeleton (network, 2 ALBs, ECS, RDS); validated, never applied
+infrastructure/terraform dev environment (network, 2 ALBs, ECS, RDS, ElastiCache, SQS); applied to dev
 ```
 
 ## Run it

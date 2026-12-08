@@ -106,12 +106,6 @@ jobs:
             echo "$APP:$TAG already exists, skipping push"
           elif grep -q ImageNotFoundException <<<"$out"; then
             echo "found=false" >> "$GITHUB_OUTPUT"
-          elif [[ "$APP" == comm-recon-coordinator ]] && grep -qE 'RepositoryNotFoundException|AccessDeniedException' <<<"$out"; then
-            # Phase 4 is not applied to dev yet: no ECR repository, and the push role has no permission on it. Skip, do not fail.
-            # TODO: remove this branch after the first apply of Phase 4 (docs/ENVIRONMENTS.md, section 8.1 checklist).
-            # Until then it also hides a real permissions problem, so every use is a loud warning.
-            echo "found=true" >> "$GITHUB_OUTPUT"
-            echo "::warning::$APP: ecr:DescribeImages on repository $APP failed with RepositoryNotFound/AccessDenied; treated as 'not provisioned', nothing pushed. If Phase 4 is applied, this is a permissions error and the image is NOT published."
           else
             echo "$out" >&2
             exit 1

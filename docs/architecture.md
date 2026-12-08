@@ -287,7 +287,7 @@ csms/
 │   ├── ocpp-gateway/
 │   ├── charging-control/
 │   ├── charging-event-processor/
-│   └── command-reconciliation-coordinator/
+│   └── comm-recon-coordinator/
 ├── packages/
 │   ├── ocpp-1.6/
 │   ├── ocpp-2.0.1/
@@ -330,7 +330,7 @@ A local test harness can emulate chargers and failures, but it is **not an archi
 | 7. Resilience & scale | Load tests to 10k sockets / 5k concurrent sessions, deployment draining, Redis/RDS/SQS faults | Evidence-based capacity plan and documented recovery behavior |
 
 **Status (2026-12-04):** Phases 0 to 4 are built. Phase 3 decisions, including the deliberately deferred late authorization in `TransactionEvent` (`Updated` with `idToken`), are in [ADR 0007](adr/0007-phase-3-ocpp-201.md); the gate is checked by `tests/integration/phase3-acceptance.test.ts`.
-**Phase 4 status:** Phase 4 is built (RemoteStart/RemoteStop and 2.0.1 RequestStart/RequestStopTransaction; fencing epoch `station.connection_epoch` in PostgreSQL; Redis lease only as a routing hint; Coordinator with outbox publisher, command-work consumer and sweep; `Indeterminate` tracking). Decisions are in [ADR 0008](adr/0008-phase-4-outbound-operations.md), which stays **Proposed** until the owner confirms D5a and D5b. `Reset` and `ChangeAvailability` are not built, and commands are never resent. Phases 2, 3 and 4 are not deployed to dev; the Terraform for Redis and the Coordinator is validated, never applied. Phases 5 and later are not built.
+**Phase 4 status:** Phase 4 is built (RemoteStart/RemoteStop and 2.0.1 RequestStart/RequestStopTransaction; fencing epoch `station.connection_epoch` in PostgreSQL; Redis lease only as a routing hint; Coordinator with outbox publisher, command-work consumer and sweep; `Indeterminate` tracking). Decisions are in [ADR 0008](adr/0008-phase-4-outbound-operations.md), which is **Accepted**. `Reset` and `ChangeAvailability` are not built, and commands are never resent. Phases 2, 3 and 4 are deployed to dev, including Redis and the Coordinator (Terraform applied 2026-12-08). Phases 5 and later are not built.
 
 Avoid implementing every OCPP action at once; each phase should remain runnable and testable. Do not claim 99.9% or scalability without measured evidence.
 

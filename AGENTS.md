@@ -1,6 +1,6 @@
 # AGENTS.md
 
-Private-network CPO charging station management system (OCPP 1.6J / 2.0.1) on AWS. Phase 0, the Phase 1 slice (BootNotification, Heartbeat) and Phase 2 (authorized session over OCPP 1.6J: Authorize, StartTransaction, and StatusNotification, MeterValues and StopTransaction through SQS and the Event Processor) and Phase 3 (OCPP 2.0.1 next to 1.6J: BootNotification, Heartbeat, Authorize, TransactionEvent Started synchronous, Updated/Ended, StatusNotification and MeterValues through SQS, with seqNo-ordered projection and incomplete-session detection; see ADR 0007) and Phase 4 (outbound operations: RemoteStart/RemoteStop for 1.6J and RequestStartTransaction/RequestStopTransaction for 2.0.1, fencing epoch in PostgreSQL, Redis lease as a routing hint, the Command & Reconciliation Coordinator with the outbox publisher and the command-work queue, Indeterminate outcome tracking; see ADR 0008, status Proposed until the owner confirms D5a and D5b) are built. Phases 2, 3 and 4 are not yet deployed to dev; the Terraform for Redis and the Coordinator is validated, never applied. Late authorization in TransactionEvent is deliberately not built (ADR 0007 F1). Reset and ChangeAvailability are not built, and commands are never resent. Phases 5 and later are not built yet.
+Private-network CPO charging station management system (OCPP 1.6J / 2.0.1) on AWS. Phase 0, the Phase 1 slice (BootNotification, Heartbeat) and Phase 2 (authorized session over OCPP 1.6J: Authorize, StartTransaction, and StatusNotification, MeterValues and StopTransaction through SQS and the Event Processor) and Phase 3 (OCPP 2.0.1 next to 1.6J: BootNotification, Heartbeat, Authorize, TransactionEvent Started synchronous, Updated/Ended, StatusNotification and MeterValues through SQS, with seqNo-ordered projection and incomplete-session detection; see ADR 0007) and Phase 4 (outbound operations: RemoteStart/RemoteStop for 1.6J and RequestStartTransaction/RequestStopTransaction for 2.0.1, fencing epoch in PostgreSQL, Redis lease as a routing hint, the Command & Reconciliation Coordinator with the outbox publisher and the command-work queue, Indeterminate outcome tracking; see ADR 0008, Accepted) are built. Phases 2, 3 and 4 are deployed to dev, including Redis (ElastiCache) and the Coordinator (Terraform applied 2026-12-08). Late authorization in TransactionEvent is deliberately not built (ADR 0007 F1). Reset and ChangeAvailability are not built, and commands are never resent. Phases 5 and later are not built yet.
 
 ## Layout
 
@@ -10,7 +10,7 @@ Details: [docs/architecture.md](docs/architecture.md).
 apps/ocpp-gateway        WebSocket / OCPP-J adapter (protocol only; no business rules)
 apps/charging-control    Fastify HTTP API; domain modules; owns all DB writes
 apps/charging-event-processor  SQS consumer: inbound queue -> Control /internal/ocpp/events
-apps/command-reconciliation-coordinator  Outbox publisher, command-work job consumer, sweep (ADR 0008); no HTTP API
+apps/comm-recon-coordinator  Outbox publisher, command-work job consumer, sweep (ADR 0008); no HTTP API
 packages/contracts       Version-independent DTOs and event envelopes (zod)
 packages/ocpp-1.6        Frames, error codes, schemas, 1.6 <-> canonical adapters
 packages/ocpp-2.0.1      2.0.1 frames, error codes, OCA schemas, 2.0.1 <-> canonical adapters
@@ -22,7 +22,7 @@ packages/messaging       SQS publisher port and long-polling consumer (AWS SDK v
 packages/persistence     pg pool, transactions, migrator, SQL migrations, repositories
 packages/observability   Structured logger with redaction
 tests/                   protocol, integration, reliability, parity, smoke, support
-infrastructure/terraform Skeleton; validated, never applied
+infrastructure/terraform dev environment (applied); no prod environment yet
 ```
 
 ## Commands
