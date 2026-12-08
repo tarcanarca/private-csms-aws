@@ -171,7 +171,7 @@ module "control" {
   ingress_security_group_ids = [module.internal_alb.security_group_id]
   log_retention_days         = var.log_retention_days
   environment = {
-    LOG_LEVEL = "debug"
+    LOG_LEVEL = "warn"
   }
   secrets = {
     INTERNAL_API_TOKEN = aws_secretsmanager_secret.internal_api_token.arn
