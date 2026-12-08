@@ -147,6 +147,8 @@ export class GatewayOwnership implements ConnectionLifecycle {
     if (o.done) return;
     const { stationId, connectionId } = o.ctx;
     const wasRegistered = o.registered;
+    const hadFailures = o.failures > 0;
+    let relist = false; // the lease may have been absent or unrenewable for a while: list queued commands again
     let alive = true;
     if (!o.registered) {
       alive = await this.tryRegister(o);
@@ -154,7 +156,13 @@ export class GatewayOwnership implements ConnectionLifecycle {
       try {
         const r = await this.leases.renew(stationId, connectionId);
         if (r === 'superseded') alive = this.supersede(o);
-        else if (r === 'missing') alive = await this.tryRegister(o); // expired or lost: same epoch again
+        else if (r === 'missing') {
+          alive = await this.tryRegister(o); // expired or lost: same epoch again
+          relist = o.registered;
+        } else {
+          o.failures = 0;
+          relist = hadFailures;
+        }
       } catch (err) {
         o.failures++;
         this.warn('lease-renew', { stationId, err: (err as Error).message }, 'lease renew failed');
@@ -162,7 +170,7 @@ export class GatewayOwnership implements ConnectionLifecycle {
     }
     if (!alive || o.done) return;
     this.schedule(o);
-    if (!wasRegistered && o.registered) await this.deliverQueued(stationId);
+    if ((!wasRegistered && o.registered) || relist) await this.deliverQueued(stationId);
   }
   private async deliverQueued(stationId: string): Promise<void> {
     try {

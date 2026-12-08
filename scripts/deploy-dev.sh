@@ -47,17 +47,40 @@ log "Deploying tag '$TAG' to cluster '$ECS_CLUSTER' (account $ACCOUNT_ID, $AWS_R
 
 # The coordinator exists only after its Terraform is applied (Phase 4). Until then the deploy is exactly the three-service one.
 COORDINATOR_ON=false
+SKIP_COORDINATOR=false # true: provisioned but no image for this tag; wait_ecs_stable (dev-common.sh) then ignores it
 if coordinator_provisioned; then COORDINATOR_ON=true; else log "skipping coordinator: not provisioned"; fi
 # ---- 1. Preflight -------------------------------------------------------------------------------
 APPS=("$GATEWAY" "$CONTROL" "$PROCESSOR")
-$COORDINATOR_ON && APPS+=("$COORDINATOR")
-for app in "${APPS[@]}"; do
-  if ! out="$(aws_cli ecr describe-images --repository-name "$app" --image-ids imageTag="$TAG" 2>&1)"; then
-    if grep -q ImageNotFoundException <<<"$out"; then die "image $REGISTRY/$app:$TAG does not exist in ECR"; fi
-    die "cannot check image $app:$TAG: $out"
+COORDINATOR_SKIP_REASON=""
+image_exists() { # $1 = repository; returns 0 present, 2 ImageNotFoundException, dies on any other error
+  local out
+  if ! out="$(aws_cli ecr describe-images --repository-name "$1" --image-ids imageTag="$TAG" 2>&1)"; then
+    grep -q ImageNotFoundException <<<"$out" && return 2
+    die "cannot check image $1:$TAG: $out"
   fi
+  return 0
+}
+for app in "${APPS[@]}"; do
+  rc=0
+  image_exists "$app" || rc=$?
+  ((rc == 0)) || die "image $REGISTRY/$app:$TAG does not exist in ECR"
   log "image ok: $REGISTRY/$app:$TAG"
 done
+if $COORDINATOR_ON; then
+  # Rollback safety: a tag from before Phase 4 has no coordinator image. Deploying it must still work for the other three
+  # services, so the coordinator is left untouched (it keeps running its current revision).
+  rc=0
+  image_exists "$COORDINATOR" || rc=$?
+  if ((rc == 0)); then
+    APPS+=("$COORDINATOR")
+    log "image ok: $REGISTRY/$COORDINATOR:$TAG"
+  else
+    COORDINATOR_ON=false
+    SKIP_COORDINATOR=true
+    COORDINATOR_SKIP_REASON="no image $REGISTRY/$COORDINATOR:$TAG in ECR (tag predates the coordinator?); its service was left untouched"
+    warn "skipping $COORDINATOR: $COORDINATOR_SKIP_REASON"
+  fi
+fi
 for svc in "${APPS[@]}"; do
   # shellcheck disable=SC2016 # backticks are JMESPath literals, not shell
   desired="$(aws_cli ecs describe-services --cluster "$ECS_CLUSTER" --services "$svc" \
@@ -88,6 +111,7 @@ PROCESSOR_JSON="$(new_task_definition "$PROCESSOR")"
 COORDINATOR_JSON=""
 $COORDINATOR_ON && COORDINATOR_JSON="$(new_task_definition "$COORDINATOR")"
 if $DRY_RUN; then
+  [[ -n "$COORDINATOR_SKIP_REASON" ]] && log "dry run: the coordinator would be skipped ($COORDINATOR_SKIP_REASON)"
   log "dry run: would register these task definitions, run migrations on the $CONTROL one, then update the services"
   jq . <<<"$GATEWAY_JSON"
   jq . <<<"$CONTROL_JSON"
@@ -188,5 +212,5 @@ if $COORDINATOR_ON; then
   log "$COORDINATOR is stable"
   summary "Also deployed \`$COORDINATOR\` ($COORDINATOR_ARN)."
 else
-  summary "Skipped \`$COORDINATOR\`: not provisioned."
+  summary "Skipped \`$COORDINATOR\`: ${COORDINATOR_SKIP_REASON:-not provisioned}."
 fi

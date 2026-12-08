@@ -1,6 +1,6 @@
 # AGENTS.md
 
-Private-network CPO charging station management system (OCPP 1.6J / 2.0.1) on AWS. Phase 0, the Phase 1 slice (BootNotification, Heartbeat) and Phase 2 (authorized session over OCPP 1.6J: Authorize, StartTransaction, and StatusNotification, MeterValues and StopTransaction through SQS and the Event Processor) and Phase 3 (OCPP 2.0.1 next to 1.6J: BootNotification, Heartbeat, Authorize, TransactionEvent Started synchronous, Updated/Ended, StatusNotification and MeterValues through SQS, with seqNo-ordered projection and incomplete-session detection; see ADR 0007) are built. Phases 2 and 3 are not yet deployed to dev. Late authorization in TransactionEvent is deliberately not built (ADR 0007 F1). Phases 4 and later are not built yet.
+Private-network CPO charging station management system (OCPP 1.6J / 2.0.1) on AWS. Phase 0, the Phase 1 slice (BootNotification, Heartbeat) and Phase 2 (authorized session over OCPP 1.6J: Authorize, StartTransaction, and StatusNotification, MeterValues and StopTransaction through SQS and the Event Processor) and Phase 3 (OCPP 2.0.1 next to 1.6J: BootNotification, Heartbeat, Authorize, TransactionEvent Started synchronous, Updated/Ended, StatusNotification and MeterValues through SQS, with seqNo-ordered projection and incomplete-session detection; see ADR 0007) and Phase 4 (outbound operations: RemoteStart/RemoteStop for 1.6J and RequestStartTransaction/RequestStopTransaction for 2.0.1, fencing epoch in PostgreSQL, Redis lease as a routing hint, the Command & Reconciliation Coordinator with the outbox publisher and the command-work queue, Indeterminate outcome tracking; see ADR 0008, status Proposed until the owner confirms D5a and D5b) are built. Phases 2, 3 and 4 are not yet deployed to dev; the Terraform for Redis and the Coordinator is validated, never applied. Late authorization in TransactionEvent is deliberately not built (ADR 0007 F1). Reset and ChangeAvailability are not built, and commands are never resent. Phases 5 and later are not built yet.
 
 ## Layout
 
@@ -21,7 +21,7 @@ packages/domain/sessions Charging sessions, stop/meter/status rules, 2.0.1 seqNo
 packages/messaging       SQS publisher port and long-polling consumer (AWS SDK v3)
 packages/persistence     pg pool, transactions, migrator, SQL migrations, repositories
 packages/observability   Structured logger with redaction
-tests/                   protocol, integration, reliability, support
+tests/                   protocol, integration, reliability, parity, smoke, support
 infrastructure/terraform Skeleton; validated, never applied
 ```
 
@@ -33,7 +33,7 @@ npm run lint              # eslint
 npm run test:unit         # no database needed
 npm run db:up             # start PostgreSQL and ElasticMQ (docker compose)
 npm run test:integration  # needs db:up
-npm run local:up          # full local environment: install, build, containers, migrate, seed, start the 3 services
+npm run local:up          # full local environment: install, build, containers, migrate, seed, start the 4 services
 ```
 
 ## Workflow rules

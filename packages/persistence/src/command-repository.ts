@@ -79,6 +79,8 @@ const TERMINAL_LIST: CommandState[] = (
 const SCRUB_IF_TERMINAL = (stateExpr: string): string =>
   `dispatch_payload = CASE WHEN ${stateExpr} = ANY('{${TERMINAL_LIST.join(',')}}'::text[]) THEN '{}'::jsonb ELSE dispatch_payload END`;
 
+/** Non-terminal states: the command can still reach the charger or its outcome is unknown. */
+const LIVE_STATES: CommandState[] = (['Queued', 'Dispatched', 'Acknowledged', 'Indeterminate'] as const).filter((s) => !isTerminal(s));
 function toCommand(r: CommandRow): StoredCommand {
   return {
     id: r.id,
@@ -134,12 +136,12 @@ export function commandTx(q: Queryable): CommandTx {
   }
 
   /** Conditional sweep UPDATE: moves rows from one state to another, idempotent, scrubs the payload when terminal. */
-  async function sweep(from: CommandState, to: CommandState, where: string, params: unknown[]): Promise<number> {
+  async function sweep(from: CommandState | CommandState[], to: CommandState, where: string, params: unknown[]): Promise<number> {
     const { rowCount } = await q.query(
       `UPDATE operation.remote_command SET state = $1, row_version = row_version + 1, updated_at = now(),
          ${SCRUB_IF_TERMINAL('$1')}
-       WHERE state = $2 AND ${where}`,
-      [to, from, ...params],
+       WHERE state = ANY($2::text[]) AND ${where}`,
+      [to, Array.isArray(from) ? from : [from], ...params],
     );
     return rowCount ?? 0;
   }
@@ -215,6 +217,19 @@ export function commandTx(q: Queryable): CommandTx {
       return { command: existing, created: false };
     },
 
+    async lockAndFindLiveRemoteStart(stationId, idTagHash, now) {
+      // Advisory lock instead of locking the station row: lockStation() stays unchanged (ADR 0002) and only creates for
+      // the same station and tag serialize. Released at COMMIT/ROLLBACK, so the second create sees the first insert.
+      await q.query('SELECT pg_advisory_xact_lock(hashtextextended($1, 0))', [`remote-start:${stationId}:${idTagHash}`]);
+      const { rows } = await q.query<CommandRow>(
+        `SELECT ${COMMAND_COLUMNS} FROM operation.remote_command
+         WHERE station_id = $1 AND command_type = 'RemoteStart' AND id_tag_hash = $2 AND state = ANY($3::text[])
+           AND NOT (state = 'Queued' AND expires_at <= $4::timestamptz)
+         ORDER BY created_at, id LIMIT 1`,
+        [stationId, idTagHash, LIVE_STATES, now],
+      );
+      return rows[0] ? toCommand(rows[0]) : null;
+    },
     findById: selectCommand,
 
     findByIdempotencyKey: selectByKey,
@@ -261,11 +276,15 @@ export function commandTx(q: Queryable): CommandTx {
       if (!s || Number(s.connection_epoch) !== input.connectionEpoch || s.connected_connection_id !== input.connectionId) {
         return { kind: 'fenced' };
       }
-      const { rows } = await q.query<CommandRow>(
-        `UPDATE operation.remote_command SET state = $4, dispatched_at = $2::timestamptz, row_version = row_version + 1,
-           updated_at = $2::timestamptz
-         WHERE id = $1 AND state = $3 AND expires_at > $2::timestamptz
-         RETURNING ${COMMAND_COLUMNS}`,
+      // The raw idTag leaves Control exactly once, in this response (ADR 0008 D5a, review finding 1). The same
+      // statement reads the payload (`prev`, the row as it was before the UPDATE) and replaces it with '{}', so no
+      // later state keeps the tag. The command is never resent, so Control does not need it again.
+      const { rows } = await q.query<CommandRow & { claimed_payload: Record<string, unknown> }>(
+        `UPDATE operation.remote_command AS c SET state = $4, dispatched_at = $2::timestamptz, row_version = c.row_version + 1,
+           updated_at = $2::timestamptz, dispatch_payload = '{}'::jsonb
+         FROM operation.remote_command AS prev
+         WHERE c.id = $1 AND prev.id = c.id AND c.state = $3 AND c.expires_at > $2::timestamptz
+         RETURNING ${COMMAND_COLUMNS.replace(/\b([a-z_]+)\b/g, 'c.$1')}, prev.dispatch_payload AS claimed_payload`,
         [commandId, now, 'Queued', applyClaim('Queued')],
       );
       if (!rows[0]) return { kind: 'not_claimable' };
@@ -279,7 +298,7 @@ export function commandTx(q: Queryable): CommandTx {
         kind: 'claimed',
         command: toCommand(rows[0]),
         attemptId: attempt.rows[0]!.id,
-        dispatchPayload: rows[0].dispatch_payload,
+        dispatchPayload: rows[0].claimed_payload,
       };
     },
 
@@ -347,9 +366,10 @@ export function commandTx(q: Queryable): CommandTx {
       );
     },
 
-    failUnmatchedAcknowledged(ctx: SweepContext) {
+    /** Acknowledged or Indeterminate past `dispatched_at + matchWindow` -> Failed (ADR 0008; review findings 1 and 9). */
+    failUnmatchedAfterWindow(ctx: SweepContext) {
       return sweep(
-        'Acknowledged',
+        ['Acknowledged', 'Indeterminate'],
         applyMatchWindowElapsed('Acknowledged') as CommandState,
         "dispatched_at + $4::double precision * interval '1 millisecond' < $3::timestamptz",
         [ctx.now, ctx.matchWindowMs],
@@ -357,7 +377,8 @@ export function commandTx(q: Queryable): CommandTx {
     },
 
     /**
-     * SQL prefilter by station, type and observable states; the final decision is the domain predicate.
+     * SQL prefilter by station, type, observable states and `dispatched_at >= observedAt - matchWindow` (bounds the scan;
+     * the existing index remote_command_station_state on (station_id, state, created_at) serves the station and state filters, so no new index); the final decision is the domain predicate.
      * One observation completes at most one command (the oldest match): one session satisfies one start.
      */
     async matchStartObservation(obs: StartObservation, matchWindowMs: number, now: string) {
@@ -365,8 +386,9 @@ export function commandTx(q: Queryable): CommandTx {
         `SELECT ${COMMAND_COLUMNS} FROM operation.remote_command
          WHERE station_id = $1 AND command_type = 'RemoteStart' AND state = ANY($2::text[])
            AND dispatched_at IS NOT NULL AND id_tag_hash IS NOT NULL
+           AND dispatched_at >= $3::timestamptz - $4::double precision * interval '1 millisecond'
          ORDER BY dispatched_at, id`,
-        [obs.stationId, OBSERVABLE_STATES],
+        [obs.stationId, OBSERVABLE_STATES, obs.observedAt, matchWindowMs],
       );
       for (const row of rows) {
         const c = toCommand(row);

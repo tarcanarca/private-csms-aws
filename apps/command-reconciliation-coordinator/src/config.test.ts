@@ -7,6 +7,7 @@ const base = {
   INTERNAL_API_TOKEN: 't',
   COMMAND_QUEUE_URL: 'http://q/command',
   AWS_REGION: 'eu-north-1',
+  REDIS_URL: 'redis://r',
 };
 describe('loadConfig', () => {
   it('applies defaults', () => {
@@ -18,20 +19,24 @@ describe('loadConfig', () => {
       outboxSendTimeoutMs: 3000,
       sweepIntervalMs: 15000,
       controlTimeoutMs: 3000,
-      redisUrl: undefined,
+      redisUrl: 'redis://r',
       sqsEndpoint: undefined,
     });
   });
   it('reads overrides', () => {
-    const c = loadConfig({ ...base, REDIS_URL: 'redis://r', SQS_ENDPOINT: 'http://e', OUTBOX_BATCH: '10', PORT: '9200' });
+    const c = loadConfig({ ...base, SQS_ENDPOINT: 'http://e', OUTBOX_BATCH: '10', PORT: '9200' });
     expect(c).toMatchObject({ redisUrl: 'redis://r', sqsEndpoint: 'http://e', outboxBatch: 10, port: 9200 });
   });
-  it.each(['COORDINATOR_DATABASE_URL', 'CONTROL_BASE_URL', 'INTERNAL_API_TOKEN', 'COMMAND_QUEUE_URL', 'AWS_REGION'])('requires %s', (key) => {
+  it.each(['COORDINATOR_DATABASE_URL', 'CONTROL_BASE_URL', 'INTERNAL_API_TOKEN', 'COMMAND_QUEUE_URL', 'AWS_REGION', 'REDIS_URL'])('requires %s', (key) => {
     const env: Record<string, string> = { ...base };
     delete env[key];
     expect(() => loadConfig(env)).toThrow(key);
   });
   it.each([['OUTBOX_POLL_MS', '0'], ['OUTBOX_BATCH', 'abc'], ['SWEEP_INTERVAL_MS', '1.5'], ['PORT', '70000']])('rejects invalid %s=%s', (k, v) => {
     expect(() => loadConfig({ ...base, [k]: v })).toThrow(k);
+  });
+  it('rejects an outbox send timeout that could outlive idle_in_transaction_session_timeout', () => {
+    expect(() => loadConfig({ ...base, OUTBOX_SEND_TIMEOUT_MS: '8000' })).toThrow(/OUTBOX_SEND_TIMEOUT_MS must be below 8000/);
+    expect(loadConfig({ ...base, OUTBOX_SEND_TIMEOUT_MS: '7999' }).outboxSendTimeoutMs).toBe(7999);
   });
 });

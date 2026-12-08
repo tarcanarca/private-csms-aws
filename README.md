@@ -28,7 +28,15 @@ in the station's order); `BootNotification`, `Heartbeat` and `Authorize`; `Trans
 `Updated`/`Ended`, `StatusNotification` and `MeterValues` go through SQS. Every TransactionEvent is stored and applied in
 seqNo order; an `Ended` behind a missing seqNo leaves the session `Incomplete` until the gap fills. The session read API
 has one shape for both versions. Late authorization (an `Updated` carrying an `idToken`) is deliberately not built
-(ADR 0007 F1). Phases 4 and later are **not built yet**. See ADR 0001, ADR 0006 and ADR 0007.
+(ADR 0007 F1).
+Phase 4 (outbound operations) is implemented: an operator can send `RemoteStart` and `RemoteStop` (1.6J
+`RemoteStartTransaction`/`RemoteStopTransaction`, 2.0.1 `RequestStartTransaction`/`RequestStopTransaction`). The
+fencing epoch lives in PostgreSQL, Redis holds only a lease and wakeup routing hint, the Command & Reconciliation
+Coordinator publishes the outbox to the command-work queue, and an unknown outcome becomes `Indeterminate` and is
+resolved by matching charger observations. `Reset` and `ChangeAvailability` are not built, and commands are never
+resent. ADR 0008 is still **Proposed** until the owner confirms D5a and D5b. Phases 2, 3 and 4 are **not deployed to
+dev**; the Terraform for Redis and the Coordinator is validated, never applied. Phases 5 and later are **not built
+yet**. See ADR 0001, ADR 0006, ADR 0007 and ADR 0008.
 
 ## Layout
 

@@ -37,7 +37,7 @@ Build a realistic, resilient, observable, privately operated charging platform f
 
 ### 3.1 OCPP Gateway — ECS Fargate
 
-Owns long-lived WebSocket connections; charger authentication/handshake; OCPP subprotocol negotiation; frame/schema validation; OCPP CALL / CALLRESULT / CALLERROR correlation; serialization and protocol-version adapters; synchronous calls to domain HTTP APIs; SQS enqueue-before-ack for async calls; in-process socket registry; Redis owner leases; owner-directed outbound commands; graceful drain/reconnect. **Does not** own driver authorization rules, reservation rules, or session business state.
+Owns long-lived WebSocket connections; charger authentication/handshake; OCPP subprotocol negotiation; frame/schema validation; OCPP CALL / CALLRESULT / CALLERROR correlation; serialization and protocol-version adapters; synchronous calls to domain HTTP APIs; SQS enqueue-before-ack for async calls; in-process socket registry; Redis owner leases (routing hint only); owner-directed outbound commands; graceful drain/reconnect. **Does not** own driver authorization rules, reservation rules, or session business state.
 
 ### 3.2 Charging Control Service — ECS Fargate
 
@@ -60,7 +60,7 @@ A long-polling **SQS consumer**, independently scalable. Consumes charger-origin
 
 ### 3.4 Command & Reconciliation Coordinator — ECS Fargate
 
-One deployment with isolated internal loops: (a) claim and publish committed outbox rows to SQS; (b) long-poll command jobs and route wakeups toward the current gateway owner; (c) sweep overdue commands, unsynchronized reservations, credentials, stale sessions, missing OCPP 2.0.1 transaction sequences, and failed workflows. Uses database claims/locks to prevent concurrent sweep collisions. Invokes Charging Control's APIs for domain transitions. Redis notifications are **hints**; database polling/reconciliation is the recovery path.
+One deployment with isolated internal loops: (a) claim and publish committed outbox rows to SQS; (b) long-poll command jobs and route wakeups toward the current gateway owner; (c) sweep overdue commands, unsynchronized reservations, credentials, stale sessions, missing OCPP 2.0.1 transaction sequences, and failed workflows. The outbox publisher reads the outbox directly through the narrow PostgreSQL role `csms_coordinator` and publishes `CommandRequested` rows only. Uses database claims/locks to prevent concurrent sweep collisions. Invokes Charging Control's APIs for domain transitions. Redis notifications are **hints** and the fencing epoch is `station.connection_epoch` in PostgreSQL; database polling/reconciliation is the recovery path.
 
 **No Lambda functions are required for v1.** A scheduled ECS task or EventBridge Scheduler can be introduced later if periodic work should be decoupled from the coordinator's long-running process.
 
@@ -200,7 +200,7 @@ When Charging Control commits domain state needing asynchronous action, insert a
 
 ### Distributed WebSocket ownership
 
-Gateway instance holds actual sockets in memory. Redis records `{stationId, gatewayInstanceId, connectionId, epoch, leaseUntil}` and supports atomic lease registration/renewal. On reconnect, a new ownership epoch supersedes the old one; old owners must be fenced from claiming or sending new work. Validate the epoch against durable command claims (and, where necessary, a PostgreSQL monotonically increasing station epoch). Redis Pub/Sub is notification-only: it can drop signals, so coordinator retries and gateway re-queries outstanding work after reconnect. During Redis outage, prefer pausing new cross-instance command dispatch over relying on stale ownership; existing protocol exchanges can continue when safe.
+Gateway instance holds actual sockets in memory. Redis records `{stationId, gatewayInstanceId, connectionId, epoch, leaseUntil}` and supports atomic lease registration/renewal. On reconnect, a new ownership epoch supersedes the old one; old owners must be fenced from claiming or sending new work. The authoritative fencing epoch is the PostgreSQL monotonically increasing `station.connection_epoch`; Redis holds only a routing hint, and a command claim succeeds only with the matching epoch and connection. Redis Pub/Sub is notification-only: it can drop signals, so coordinator retries and gateway re-queries outstanding work after reconnect. During Redis outage, prefer pausing new cross-instance command dispatch over relying on stale ownership; existing protocol exchanges can continue when safe.
 
 ### Outbound commands
 
@@ -329,7 +329,8 @@ A local test harness can emulate chargers and failures, but it is **not an archi
 | 6. Operations | Domain incidents, reconciliation, OTEL metrics/logs/traces, alarms | Incidents persist, traces join gateway/worker/domain, queue/DLQ issues visible |
 | 7. Resilience & scale | Load tests to 10k sockets / 5k concurrent sessions, deployment draining, Redis/RDS/SQS faults | Evidence-based capacity plan and documented recovery behavior |
 
-**Status (2026-12-04):** Phases 0 to 3 are built. Phase 3 decisions, including the deliberately deferred late authorization in `TransactionEvent` (`Updated` with `idToken`), are in [ADR 0007](adr/0007-phase-3-ocpp-201.md); the gate is checked by `tests/integration/phase3-acceptance.test.ts`.
+**Status (2026-12-04):** Phases 0 to 4 are built. Phase 3 decisions, including the deliberately deferred late authorization in `TransactionEvent` (`Updated` with `idToken`), are in [ADR 0007](adr/0007-phase-3-ocpp-201.md); the gate is checked by `tests/integration/phase3-acceptance.test.ts`.
+**Phase 4 status:** Phase 4 is built (RemoteStart/RemoteStop and 2.0.1 RequestStart/RequestStopTransaction; fencing epoch `station.connection_epoch` in PostgreSQL; Redis lease only as a routing hint; Coordinator with outbox publisher, command-work consumer and sweep; `Indeterminate` tracking). Decisions are in [ADR 0008](adr/0008-phase-4-outbound-operations.md), which stays **Proposed** until the owner confirms D5a and D5b. `Reset` and `ChangeAvailability` are not built, and commands are never resent. Phases 2, 3 and 4 are not deployed to dev; the Terraform for Redis and the Coordinator is validated, never applied. Phases 5 and later are not built.
 
 Avoid implementing every OCPP action at once; each phase should remain runnable and testable. Do not claim 99.9% or scalability without measured evidence.
 

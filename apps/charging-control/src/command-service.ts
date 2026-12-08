@@ -31,6 +31,13 @@ export class TagNotEligibleError extends Error {
     this.name = 'TagNotEligibleError';
   }
 }
+/** The request names a target the station's OCPP version cannot express (evseId on a 1.6 station). 422. */
+export class UnsupportedTargetError extends Error {
+  constructor(message: string) {
+    super(message);
+    this.name = 'UnsupportedTargetError';
+  }
+}
 /** The Idempotency-Key was already used for a different request. 422. */
 export class ConflictingIdempotencyKeyError extends Error {
   constructor() {
@@ -43,6 +50,13 @@ export class SessionNotActiveError extends Error {
   constructor() {
     super('Session is not active');
     this.name = 'SessionNotActiveError';
+  }
+}
+/** A non-terminal RemoteStart exists for the same station and tag. 409 `start_already_pending`. Never contains the tag. */
+export class StartAlreadyPendingError extends Error {
+  constructor(readonly blockingCommandId: string, readonly blockingState: CommandState) {
+    super(`A remote start for this station and tag is still open: command ${blockingCommandId} is ${blockingState}`);
+    this.name = 'StartAlreadyPendingError';
   }
 }
 /** Claim refused. 409 with `code` as the error code. */
@@ -72,27 +86,39 @@ export class CommandService {
   ) {}
 
   /**
-   * Idempotent on `idempotencyKey`. A replay is compared with the persisted fields (station, type, connector,
+   * Idempotent on `idempotencyKey`. A replay is compared with the persisted fields (station, type, connector, EVSE,
    * tag hash), not with the TTL: the TTL is relative to the first request.
    */
   async createRemoteStart(stationId: string, idempotencyKey: string, req: RemoteStartRequest): Promise<CommandResult> {
-    if (!(await this.stations.getStation(stationId))) throw new NotFoundError('Station');
+    const station = await this.stations.getStation(stationId);
+    if (!station) throw new NotFoundError('Station');
+    if (req.evseId !== undefined && station.protocolVersion === '1.6') {
+      throw new UnsupportedTargetError('evseId is not supported for OCPP 1.6 stations; use connectorId');
+    }
     const tag = await this.access.resolveTag(req.idTag);
     const same = (c: StoredCommand) =>
-      c.commandType === 'RemoteStart' && c.stationId === stationId && c.connectorId === (req.connectorId ?? null) && c.idTagHash === tag.hash;
+      c.commandType === 'RemoteStart' && c.stationId === stationId && c.connectorId === (req.connectorId ?? null) &&
+      c.evseId === (req.evseId ?? null) && c.idTagHash === tag.hash;
     const replay = await this.replay(idempotencyKey, same);
     if (replay) return replay;
     if (tag.status !== 'Accepted') throw new TagNotEligibleError();
     const now = this.clock();
     const ttl = resolveTtlSeconds(req.ttlSeconds, this.timings);
-    const { command, created } = await this.repo.withTransaction((tx) =>
-      tx.insertCommand(
+    const { command, created } = await this.repo.withTransaction(async (tx) => {
+      // Review finding 3: a second live start for the same station and tag could start a second session, e.g. while the
+      // first is Indeterminate. The lookup takes an advisory lock, so two concurrent creates with different keys serialize.
+      // A replay of the same key must still return the existing command, so it is checked first inside the lock.
+      const blocking = await tx.lockAndFindLiveRemoteStart(stationId, tag.hash, now.toISOString());
+      if (blocking && (await tx.findByIdempotencyKey(idempotencyKey)) === null) {
+        throw new StartAlreadyPendingError(blocking.id, blocking.state);
+      }
+      return tx.insertCommand(
         {
           requestIdempotencyKey: idempotencyKey,
           stationId,
           commandType: 'RemoteStart',
           connectorId: req.connectorId ?? null,
-          evseId: null,
+          evseId: req.evseId ?? null,
           sessionId: null,
           remoteStartId: null,
           idTagHash: tag.hash,
@@ -101,8 +127,8 @@ export class CommandService {
           expiresAt: new Date(now.getTime() + ttl * 1000).toISOString(),
         },
         now.toISOString(),
-      ),
-    );
+      );
+    });
     if (!created && !same(command)) throw new ConflictingIdempotencyKeyError();
     this.log.info({ commandId: command.id, stationId, commandType: 'RemoteStart', created }, 'Remote command accepted');
     return { command: toView(command, []), created };
@@ -212,7 +238,7 @@ export class CommandService {
     return this.repo.withTransaction(async (tx) => ({
       expired: await tx.expireQueued(ctx),
       indeterminate: await tx.markStaleDispatched(ctx),
-      failed: await tx.failUnmatchedAcknowledged(ctx),
+      failed: await tx.failUnmatchedAfterWindow(ctx),
     }));
   }
 

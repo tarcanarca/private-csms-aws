@@ -185,7 +185,7 @@ describe('Phase 4 gate: delivery of remote commands (ADR 0008)', () => {
       headers: { authorization: `Bearer ${OPERATOR_TOKEN}`, 'content-type': 'application/json', 'idempotency-key': randomUUID() },
       ...(body !== undefined && { body: JSON.stringify(body) }),
     });
-  async function createStart(stationId: string, extra: { ttlSeconds?: number } = {}): Promise<string> {
+  async function createStart(stationId: string, extra: { ttlSeconds?: number; idTag?: string } = {}): Promise<string> {
     const res = await http('POST', `/api/v1/stations/${stationId}/commands/remote-start`, { idTag: TAG, connectorId: 1, ...extra });
     expect(res.status).toBe(201);
     return ((await res.json()) as { id: string }).id;
@@ -472,7 +472,7 @@ describe('Phase 4 gate: delivery of remote commands (ADR 0008)', () => {
       it('a command past its TTL is never sent: not claimed on reconnect, Expired by the sweep, still not sent afterwards', async () => {
         const s = await newStation();
         const expired = await createStart(s.stationId, { ttlSeconds: 30 });
-        const fresh = await createStart(s.stationId);
+        const fresh = await createStart(s.stationId, { idTag: OTHER_TAG }); // one live start per station and tag
         await db.pool.query("UPDATE operation.remote_command SET expires_at = now() - interval '1 minute' WHERE id = $1", [expired]);
         // Before the sweep: the expired command is still Queued but the claim refuses it; the backlog continues with the fresh one.
         const conn = await connect(proto, gwB, ids.b, s, { boot: false });
@@ -502,6 +502,34 @@ describe('Phase 4 gate: delivery of remote commands (ADR 0008)', () => {
       });
     });
 
+    // ===== Regression: the operator's EVSE target must reach the wire (or be refused), never be dropped =====
+    describe('evseId in the remote start request', () => {
+      it(
+        proto.protocol === 'ocpp2.0.1'
+          ? 'the CALL carries the evseId the operator asked for, and the stored command keeps it'
+          : 'an evseId is refused with 422 unsupported_target and no command is stored',
+        async () => {
+          const s = await newStation();
+          const { c } = await connect(proto, gwA, ids.a, s);
+          const res = await http('POST', `/api/v1/stations/${s.stationId}/commands/remote-start`, { idTag: TAG, evseId: 2 });
+          if (proto.protocol === 'ocpp1.6') {
+            expect(res.status).toBe(422);
+            expect(await res.json()).toMatchObject({ error: { code: 'unsupported_target' } });
+            expect((await db.pool.query('SELECT 1 FROM operation.remote_command WHERE station_id = $1', [s.stationId])).rowCount).toBe(0);
+            c.close();
+            return;
+          }
+          expect(res.status).toBe(201);
+          const commandId = ((await res.json()) as { id: string }).id;
+          expect((await db.pool.query('SELECT evse_id FROM operation.remote_command WHERE id = $1', [commandId])).rows[0]).toEqual({ evse_id: 2 });
+          expect(await wake(ids.a, s.stationId, commandId)).toBe(1);
+          const frame = await c.next();
+          expect(frame[2]).toBe(proto.startAction);
+          expect(frame[3]).toMatchObject({ evseId: 2 });
+          c.close();
+        },
+      );
+    });
     // ===== 5. Redis down =====
     describe('Redis down', () => {
       it('a gateway with an unreachable Redis still sets the epoch and delivers the queued command; the outcome completes the chain', async () => {

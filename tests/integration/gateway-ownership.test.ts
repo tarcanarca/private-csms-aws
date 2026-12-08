@@ -1,5 +1,5 @@
 import { randomUUID } from 'node:crypto';
-import { WakeupPublisher, readLease } from '@csms/ocpp-gateway';
+import { WakeupPublisher, leaseKey, readLease } from '@csms/ocpp-gateway';
 import { afterAll, beforeAll, describe, expect, it, vi } from 'vitest';
 import { TestCharger } from '../support/charger.js';
 import { createTestDatabase, type TestDatabase } from '../support/db.js';
@@ -135,6 +135,20 @@ describe('Gateway ownership across instances (ADR 0008)', () => {
     c.close();
   });
 
+  it('a lease lost while connected (Redis restart): the next renew re-registers and delivers a command created in the gap', async () => {
+    const { stationId, password } = await station();
+    const c = await TestCharger.connect(gwA.port, stationId, password);
+    await vi.waitFor(async () => expect(await lease(stationId)).toMatchObject({ gatewayInstanceId: ids.a, epoch: 1 }));
+    await redis.client.del(leaseKey(stationId, redis.prefix)); // simulates a Redis restart; no Coordinator is running
+    const commandId = await remoteStart(stationId);
+    const frame = await c.next(5_000); // found by the re-list after the renew reports the lease missing
+    expect(frame[2]).toBe('RemoteStartTransaction');
+    c.respond(frame[1] as string, { status: 'Accepted' });
+    await vi.waitFor(async () => expect(await state(commandId)).toBe('Dispatched'));
+    await vi.waitFor(async () => expect(await lease(stationId)).toMatchObject({ gatewayInstanceId: ids.a, epoch: 1 }));
+    await expect(c.next(400)).rejects.toThrow(/timed out/); // delivered once
+    c.close();
+  });
   it('Redis down: inbound OCPP works, the epoch is set and queued commands are still delivered', async () => {
     const down = await startGateway(
       control.url,

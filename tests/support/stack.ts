@@ -14,6 +14,7 @@ export const INTERNAL_TOKEN = 'test-internal-token';
 export const OPERATOR_TOKEN = 'test-operator-token';
 export const TEST_PEPPER = 'test-pepper-0123456789abcdef0123456789';
 const logger = createLogger('test', process.env['TEST_LOG_LEVEL'] ?? 'silent');
+const defaultLogger = logger;
 
 export function gatewayConfig(over: Partial<GatewayConfig> & { controlBaseUrl: string }): GatewayConfig {
   return {
@@ -170,8 +171,16 @@ export async function startCoordinator(o: {
   redisKeyPrefix: string;
   outboxPollMs?: number;
   sweepIntervalMs?: number;
+  /** Which loops run (default all three). A reliability test starts "the process that dies" with the outbox loop only. */
+  loops?: ReadonlyArray<'outbox' | 'sweep' | 'jobs'>;
+  /** Wraps the Coordinator's pool, for fault injection (faultyPool). `pool` in the result stays the real pool. */
+  wrapPool?: (pool: Pool) => Pool;
+  /** Defaults to the silent test logger. */
+  logger?: Logger;
 }): Promise<StartedCoordinator> {
-  const pool = createPool(await coordinatorLoginUrl(o.databaseUrl), 2);
+  const logger = o.logger ?? defaultLogger;
+  const realPool = createPool(await coordinatorLoginUrl(o.databaseUrl), 2);
+  const pool = o.wrapPool ? o.wrapPool(realPool) : realPool;
   const sqs = createSqsClient({ region: 'elasticmq', endpoint: o.sqsEndpoint });
   const control = new CoordinatorControlClient(o.controlBaseUrl, INTERNAL_TOKEN, 3_000);
   const redis = createRedis(o.redisUrl, 1_000, logger);
@@ -182,7 +191,7 @@ export async function startCoordinator(o: {
     wakeups: new WakeupPublisher(redis),
     logger,
   });
-  const loops: ConstructorParameters<typeof Coordinator>[0] = [
+  const all: ConstructorParameters<typeof Coordinator>[0] = [
     { name: 'outbox', loop: new OutboxPublisher(pool, sqs, o.commandQueueUrl, logger, { batch: 50, pollMs: o.outboxPollMs ?? 100, sendTimeoutMs: 3_000 }) },
     { name: 'sweep', loop: new SweepRunner(control, logger, o.sweepIntervalMs ?? 200) },
     {
@@ -198,6 +207,7 @@ export async function startCoordinator(o: {
       ),
     },
   ];
+  const loops = all.filter((l) => (o.loops ?? ['outbox', 'sweep', 'jobs']).includes(l.name as 'outbox' | 'sweep' | 'jobs'));
   const coordinator = new Coordinator(
     loops,
     { ready: false, draining: false },
@@ -205,13 +215,13 @@ export async function startCoordinator(o: {
       async () => {
         await redis.quit().catch(() => redis.disconnect());
       },
-      () => pool.end(),
+      () => realPool.end(),
       async () => sqs.destroy(),
     ],
     logger,
   );
   coordinator.start();
-  return { pool, jobs, stop: () => coordinator.stop() };
+  return { pool: realPool, jobs, stop: () => coordinator.stop() };
 }
 export function operator(controlUrl: string) {
   const call = (method: string, path: string, body?: unknown, token = OPERATOR_TOKEN) =>

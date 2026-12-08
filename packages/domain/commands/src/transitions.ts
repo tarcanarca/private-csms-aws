@@ -57,7 +57,10 @@ export function applyStaleDispatch(state: CommandState): Transition {
   return state === 'Dispatched' ? 'Indeterminate' : NO_CHANGE;
 }
 
-/** Match-window sweep: acknowledged but no matching session observed. */
+/**
+ * Match-window sweep: acknowledged or indeterminate, and no matching session observed within the window.
+ * `Failed` is terminal: a later matching observation or Accepted evidence only records on the attempt (ADR 0008).
+ */
 export function applyMatchWindowElapsed(state: CommandState): Transition {
-  return state === 'Acknowledged' ? 'Failed' : NO_CHANGE;
+  return state === 'Acknowledged' || state === 'Indeterminate' ? 'Failed' : NO_CHANGE;
 }
