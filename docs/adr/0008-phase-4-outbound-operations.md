@@ -1,10 +1,10 @@
 # ADR 0008: Phase 4 decisions (outbound operations)
 ## Status
-Proposed
+Accepted
 ## Date
-**Assumption:** the merge date of the pull request that sets this ADR to Accepted (planned in Phase 4 task 4.2).
+2026-12-08 (owner approval of D5a and D5b, recorded in the pull request that adds the acceptance tests).
 ## Deciders
-Project owner. **Assumption:** the Phase 4 implementation plan is approved as written; the open points D5a and D5b below are still to be confirmed in pull request review.
+Project owner. The Phase 4 implementation plan was approved as written, and the owner approved D5a and D5b on 2026-12-08 in the implementation session.
 ## Context
 [Architecture](../architecture.md) section 12 defines the Phase 4 gate: **the correct owner receives the job, a stale owner is fenced, and ambiguous outcomes are tracked safely.**
 What is true before Phase 4:
@@ -25,9 +25,9 @@ What is true before Phase 4:
 | D6 | Redis runs locally and in tests. Terraform for ElastiCache and the Coordinator is written and passes `terraform validate`, but is not applied. |
 | D7 | Redis client: `ioredis`, Lua scripts registered with `defineCommand`. |
 | D8 | Four stacked pull requests, one per layer (domain/DB/Control, gateway delivery, Coordinator, acceptance). |
-### Open points (to confirm in review)
-- **D5a Raw idTag for remote start.** **Assumption:** the operator request carries the raw `idTag`. Control checks it against an active enrolled tag and keeps the raw value in `operation.remote_command.dispatch_payload` until the command is claimed. The fenced claim reads the payload, sets it to `{}` in the same statement and returns the tag to the owning gateway once; the command is never resent, so Control needs it no more. Terminal transitions scrub as well (a `Queued` command that expires or never claims). `id_tag_hash` is stored for matching. The raw tag is never written to the outbox, SQS, Redis or logs. It is returned only to the owning gateway by the claim call.
-- **D5b 2.0.1 `remoteStartId`.** **Assumption:** `TransactionEventStartedRequest` gains an optional `remoteStartId` (from `transactionInfo.remoteStartId`). This is an additive change to a Phase 3 DTO. Without it, matching falls back to `id_tag_hash` plus EVSE.
+### Owner-approved points
+- **D5a Raw idTag for remote start (approved 2026-12-08).** The operator request carries the raw `idTag`. Control checks it against an active enrolled tag and keeps the raw value in `operation.remote_command.dispatch_payload` until the command is claimed. The fenced claim reads the payload, sets it to `{}` in the same statement and returns the tag to the owning gateway once; the command is never resent, so Control needs it no more. Terminal transitions scrub as well (a `Queued` command that expires or never claims). `id_tag_hash` is stored for matching. The raw tag is never written to the outbox, SQS, Redis or logs. It is returned only to the owning gateway by the claim call.
+- **D5b 2.0.1 `remoteStartId` (approved 2026-12-08).** `TransactionEventStartedRequest` gains an optional `remoteStartId` (from `transactionInfo.remoteStartId`). This is an additive change to a Phase 3 DTO. Without it, matching falls back to `id_tag_hash` plus EVSE.
 - **D4a Database roles.** Out of scope: all services still use `csms_admin`, so `csms_coordinator` is the first non-master role. The local `terraform.tfstate` holds the dev DB password in plain text (gitignored).
 ### Command state machine (`packages/domain/commands`)
 States: `Queued`, `Dispatched`, `Acknowledged`, `Indeterminate`, and the terminal states `Completed`, `Rejected`, `Failed`, `Expired`. `Indeterminate` is visible to operators and can still move when evidence arrives.

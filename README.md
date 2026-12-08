@@ -34,7 +34,7 @@ Phase 4 (outbound operations) is implemented: an operator can send `RemoteStart`
 fencing epoch lives in PostgreSQL, Redis holds only a lease and wakeup routing hint, the Command & Reconciliation
 Coordinator publishes the outbox to the command-work queue, and an unknown outcome becomes `Indeterminate` and is
 resolved by matching charger observations. `Reset` and `ChangeAvailability` are not built, and commands are never
-resent. ADR 0008 is still **Proposed** until the owner confirms D5a and D5b. Phases 2, 3 and 4 are **not deployed to
+resent. ADR 0008 is **Accepted**. Phases 2, 3 and 4 are **not deployed to
 dev**; the Terraform for Redis and the Coordinator is validated, never applied. Phases 5 and later are **not built
 yet**. See ADR 0001, ADR 0006, ADR 0007 and ADR 0008.
 
