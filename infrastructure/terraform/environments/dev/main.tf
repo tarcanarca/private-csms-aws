@@ -213,7 +213,7 @@ module "processor" {
 # ALB, the database as the least-privilege role csms_coordinator, the command-work queue and Redis. No inbound queue.
 module "coordinator" {
   source             = "../../modules/ecs-service"
-  name               = "command-reconciliation-coordinator"
+  name               = "comm-recon-coordinator"
   region             = var.region
   cluster_arn        = aws_ecs_cluster.this.arn
   vpc_id             = module.network.vpc_id
