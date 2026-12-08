@@ -17,6 +17,9 @@
       "path": "packages/domain/commands"
     },
     {
+      "path": "packages/domain/reservations"
+    },
+    {
       "path": "packages/ocpp-1.6"
     },
     {
