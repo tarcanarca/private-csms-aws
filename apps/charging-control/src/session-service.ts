@@ -29,7 +29,12 @@ export class SessionService {
   async startTransaction(req: StartTransactionRequest): Promise<StartTransactionDecision> {
     const tag = await this.access.resolveTag(req.idTag);
     const planned = planSessionStart(req, tag);
+    // True when this start consumed one of the driver's reservations: the answer then still names it (ADR 0009 D6).
+    let consumed = false;
     const session = await this.repo.withTransaction(async (tx) => {
+      // Lock order (ADR 0009 D14): the station row first, so a reservation cannot be created, cancelled or consumed
+      // concurrently with this start. Taken for a resend too: it is short, and it keeps one rule.
+      await tx.lockStationForSessionStart(planned.stationId);
       await tx.ensureConnector(planned.stationId, planned.connectorId);
       const created = await tx.insertSessionIfAbsent(planned);
       if (created) {
@@ -50,6 +55,20 @@ export class SessionService {
           this.observation.matchWindowMs,
           now,
         );
+        // A reservation the driver holds at this station is used by this session (ADR 0009 D13). Only an accepted tag counts.
+        const used = await tx.observeReservationStart({
+          stationId: created.stationId,
+          sessionId: created.id,
+          driverId: tag.status === 'Accepted' ? (tag.driver?.id ?? null) : null,
+          evidenceConnectionId: null,
+          wireReservationId: req.reservationId ?? null,
+          observedAt: now,
+        });
+        consumed = used.outcome === 'consumed';
+        if (used.outcome === 'none' && used.anomaly) {
+          // Privacy-safe: ids and a fixed reason, no tag and no token.
+          this.log.warn({ stationId: created.stationId, sessionId: created.id, reason: used.reason }, 'session start did not consume a reservation');
+        }
         return created;
       }
       // The conflicting insert waited for the other transaction; its row is visible to this new statement.
@@ -68,8 +87,14 @@ export class SessionService {
       return existing;
     });
     // A station that starts without a separate Authorize learns its reservation from this answer (ADR 0009 D6).
+    // The session that just used the reservation keeps the token in its answer; otherwise it is given only while the driver
+    // still has a usable reservation here. Known limit: a resend after the first start consumed the reservation gets none.
     const driverGroupToken =
-      session.authorizationStatus === 'Accepted' && tag.driver !== null ? await this.access.groupTokenFor(req.stationId, tag.driver) : undefined;
+      session.authorizationStatus === 'Accepted' && tag.driver !== null
+        ? consumed
+          ? tag.driver.groupToken
+          : await this.access.groupTokenFor(req.stationId, tag.driver)
+        : undefined;
     return {
       transactionId: session.transactionId,
       authorizationStatus: session.authorizationStatus,

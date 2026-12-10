@@ -1,11 +1,14 @@
 import type { CreateReservationRequest, ReservationView } from '@csms/contracts';
 import { deriveDriverGroupToken, NotFoundError } from '@csms/domain-access';
 import {
+  applyCancelRequest,
+  applyExpiry,
   calculateCapacity,
   countConflictActive,
   DEFAULT_RESERVATION_TIMINGS,
   evaluateAdmission,
   hasConflictActive,
+  NO_CHANGE,
   slotsFrom16,
   slotsFrom201,
   type AdmissionRefusal,
@@ -57,6 +60,16 @@ export class ConflictingReservationKeyError extends Error {
     this.name = 'ConflictingReservationKeyError';
   }
 }
+
+/** The reservation was consumed or has expired, so there is nothing to cancel. 409. */
+export class ReservationNotCancellableError extends Error {
+  constructor(readonly why: 'consumed' | 'expired') {
+    super(why === 'consumed' ? 'The reservation was already used by a session' : 'The reservation has expired');
+    this.name = 'ReservationNotCancellableError';
+  }
+}
+
+const MAX_VERSION_RETRIES = 5;
 
 export interface ReservationServiceOptions {
   enabled: boolean;
@@ -190,6 +203,66 @@ export class ReservationService {
   private replayed(existing: StoredReservation, stationId: string, req: CreateReservationRequest): ReservationResult {
     if (!sameRequest(existing, stationId, req)) throw new ConflictingReservationKeyError();
     return { reservation: toReservationView(existing), created: false };
+  }
+
+  /**
+   * Operator cancellation (ADR 0009 D11, D12). Idempotent: cancelling a cancelled reservation answers it unchanged.
+   * Under the station lock, so it cannot interleave with a claim of its `ReserveNow` or a session that consumes it:
+   * - never claimed (nothing reached the charger): cancelled at once, its `ReserveNow` abandoned, no CALL;
+   * - claimed, or confirmed, or unknown: `CancelPending` and exactly one `CancelReservation`. It keeps its slot and its
+   *   driver's limit until the charger accepts the cancellation or the original expiry passes.
+   * A consumed or expired reservation cannot be cancelled.
+   */
+  async cancel(id: string): Promise<ReservationView> {
+    const known = await this.repo.withTransaction((tx) => tx.findById(id));
+    if (!known) throw new NotFoundError('Reservation');
+    const now = this.clock();
+    const at = now.toISOString();
+    const result = await this.repo.withTransaction(async (tx) => {
+      if (!(await tx.lockStationForReservations(known.stationId))) throw new NotFoundError('Station');
+      for (let attempt = 0; attempt < MAX_VERSION_RETRIES; attempt++) {
+        const r = await tx.findById(id);
+        if (!r) throw new NotFoundError('Reservation');
+        if (r.state.lifecycle === 'Cancelled') return { reservation: r, changed: false };
+        if (r.state.lifecycle === 'Consumed') throw new ReservationNotCancellableError('consumed');
+        if (r.state.lifecycle === 'Expired' || now.getTime() >= new Date(r.expiresAt).getTime()) throw new ReservationNotCancellableError('expired');
+        const decision = applyCancelRequest(r.state, await tx.reserveNowWasClaimed(id));
+        if (decision.next === NO_CHANGE) throw new ReservationNotCancellableError('expired');
+        // Command first, then reservation: the row order of the outcome path.
+        if (!decision.sendCancel) await tx.abandonReserveNow(id, at);
+        // The reservation changed under us (an outcome arrived): look again.
+        if (!(await tx.setState(id, decision.next, r.rowVersion, at))) continue;
+        if (decision.sendCancel) await tx.enqueueOperation(id, 'CancelReservation', at);
+        return { reservation: (await tx.findById(id))!, changed: true, sendCancel: decision.sendCancel };
+      }
+      throw new Error(`Reservation ${id} changed concurrently too often (row_version)`);
+    });
+    if (result.changed) this.log.info({ reservationId: id, stationId: known.stationId, sendCancel: result.sendCancel }, 'Reservation cancelled');
+    return toReservationView(result.reservation);
+  }
+
+  /**
+   * Closes reservations past their expiry (ADR 0009 D11): the original expiry is the physical release boundary, so the
+   * lifecycle becomes Expired (or the charger status of a cancelled one is closed). Idempotent and safe on several
+   * Coordinator replicas: each row is moved by an optimistic update, and a lost race is simply done by the next sweep.
+   * The capacity rules already ignore a reservation past its expiry, so this changes what operators see, not what is admitted.
+   */
+  async sweepExpired(limit = 200): Promise<number> {
+    const now = this.clock();
+    const at = now.toISOString();
+    const due = await this.repo.withTransaction((tx) => tx.listDue(at, limit));
+    let moved = 0;
+    for (const r of due) {
+      moved += await this.repo.withTransaction(async (tx) => {
+        const current = await tx.findById(r.id);
+        if (!current) return 0;
+        const next = applyExpiry(current.state, now, new Date(current.expiresAt));
+        if (next === NO_CHANGE) return 0;
+        return (await tx.setState(current.id, next, current.rowVersion, at)) ? 1 : 0;
+      });
+    }
+    if (moved > 0) this.log.info({ moved }, 'Reservations expired');
+    return moved;
   }
 
   async get(id: string): Promise<ReservationView | null> {

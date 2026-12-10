@@ -17,7 +17,7 @@ export class SweepRunner {
   }
   async runOnce(): Promise<void> {
     const result: SweepResult = SweepResultSchema.parse(await this.control.sweep());
-    if (result.expired + result.indeterminate + result.failed > 0) this.logger.info({ ...result }, 'command sweep moved commands');
+    if (result.expired + result.indeterminate + result.failed + (result.reservationsExpired ?? 0) > 0) this.logger.info({ ...result }, 'sweep moved commands or reservations');
   }
   start(): void {
     this.runner.start();

@@ -96,6 +96,14 @@ Implemented in task 5: the operator API (`POST /api/v1/stations/:stationId/reser
 
 Implemented in task 6 (OCPP 2.0.1 parity): creation is open to 2.0.1 stations, with the slot count by EVSE (D3). The 2.0.1 `Authorize` answer and the `TransactionEvent Started` answer carry `idTokenInfo.groupIdToken` (type `Central`, the driver group token) under the same rule as 1.6 (D6). The `ReserveNow` adapter, built in task 4, sends no `evseId`. Because the variable `NonEvseSpecific` is unverified (open item 1), a 2.0.1 station that does not answer it stays `Unknown` and cannot be reserved: parity is built and tested against a simulated charger, and it is effectively closed for real stations until that item is verified. A 2.0.1 `Started` without an idToken still gets no token.
 
+Implemented in tasks 7 to 9 (one pull request):
+- **Consumption (D13, D14):** sessions gain nullable `driver_id` and `csms_reservation_id` (migration `0014`, unique on the reservation). Both start paths take the station row lock first; the 2.0.1 start therefore now locks the station before its transaction stream, as D14 required. Matching follows D13 exactly; authorization evidence that identified the driver is consumed even when no reservation matched, so one `Authorize` serves one start. A reservation that never reached the charger is closed (`Consumed` and `Cancelled`) with its unsent `ReserveNow` `Failed`. The answer of the start that consumed a reservation keeps the group token; a resend after that does not get it (documented limit). The session view shows `reservationId`.
+- **Cancellation (D11, D12):** `POST /api/v1/reservations/:id/cancel`, under the station lock, with the outcomes of the D11 table. It is allowed while creation is switched off.
+- **Expiry (D11):** the Coordinator's existing sweep call closes reservations past their expiry; no new loop, queue or setting.
+- **Acceptance (task 9):** `tests/integration/phase5-acceptance.test.ts` tells the Phase 5 gate as one story per protocol.
+
+Phase 5 is complete by design with this. The status stays Proposed until the owner accepts it, and real-station use stays blocked on the open protocol verification items 1 to 5.
+
 **D13. Consumption.** In the transaction that creates the session, after the station lock:
 1. Resolve the driver: the driver of the RFID in the start message, else the single live authorization evidence on the same connection (2.0.1 `Started` without an `idToken`). Several live candidates, even of one driver, resolve nothing.
 2. If the station sent a wire reservation id, match that reservation and require the same driver. An unknown id, a different driver, or no driver evidence consumes nothing.

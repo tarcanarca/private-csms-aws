@@ -176,6 +176,47 @@ export function reservationTx(q: Queryable): ReservationTx {
       return { commandId: command.id, created };
     },
 
+    async consume(id, sessionId, next: ReservationState, expectedRowVersion, now) {
+      const { rowCount } = await q.query(
+        `UPDATE operation.reservation
+            SET lifecycle = $2, enforcement = $3, consumed_session_id = $4, row_version = row_version + 1, updated_at = $6::timestamptz
+          WHERE id = $1 AND row_version = $5`,
+        [id, next.lifecycle, next.enforcement, sessionId, expectedRowVersion, now],
+      );
+      return (rowCount ?? 0) > 0;
+    },
+
+    async abandonReserveNow(reservationId, now) {
+      // Only a command nobody claimed. Failed is terminal and scrubs the (empty) payload like every terminal state.
+      await q.query(
+        `UPDATE operation.remote_command
+            SET state = 'Failed', dispatch_payload = '{}'::jsonb, row_version = row_version + 1, updated_at = $2::timestamptz
+          WHERE reservation_id = $1 AND command_type = 'ReserveNow' AND state = 'Queued'`,
+        [reservationId, now],
+      );
+    },
+
+    async reserveNowWasClaimed(reservationId) {
+      const { rowCount } = await q.query(
+        `SELECT 1 FROM operation.command_attempt a JOIN operation.remote_command c ON c.id = a.command_id
+          WHERE c.reservation_id = $1 AND c.command_type = 'ReserveNow' LIMIT 1`,
+        [reservationId],
+      );
+      return (rowCount ?? 0) > 0;
+    },
+
+    async listDue(now, limit) {
+      // The states `applyExpiry` still changes: an Active reservation, or a Cancelled one whose charger status is not closed.
+      const { rows } = await q.query<Row>(
+        `SELECT ${COLUMNS} FROM operation.reservation
+          WHERE expires_at <= $1::timestamptz
+            AND (lifecycle = 'Active' OR (lifecycle = 'Cancelled' AND enforcement NOT IN ('Cancelled', 'Rejected')))
+          ORDER BY expires_at, id LIMIT $2`,
+        [now, limit],
+      );
+      return rows.map(toReservation);
+    },
+
     async setState(id, next: ReservationState, expectedRowVersion, now) {
       const { rowCount } = await q.query(
         `UPDATE operation.reservation SET lifecycle = $2, enforcement = $3, row_version = row_version + 1, updated_at = $5::timestamptz

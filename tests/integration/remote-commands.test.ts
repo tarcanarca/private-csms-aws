@@ -291,11 +291,11 @@ describe('Remote commands in Control (ADR 0008)', () => {
     await db.pool.query("UPDATE operation.remote_command SET dispatched_at = now() - interval '90 seconds' WHERE id = $1", [stale.id]);
     const res = await internal('POST', '/internal/commands/sweep');
     expect(res.status).toBe(200);
-    expect(await res.json()).toEqual({ expired: 1, indeterminate: 1, failed: 0 });
+    expect(await res.json()).toEqual({ expired: 1, indeterminate: 1, failed: 0, reservationsExpired: 0 });
     expect(await row(expiring.id)).toMatchObject({ state: 'Expired', dispatch_payload: {} });
     expect(await row(stale.id)).toMatchObject({ state: 'Indeterminate', dispatch_payload: {} });
     expect((await row(fresh.id)).state).toBe('Dispatched');
-    expect(await (await internal('POST', '/internal/commands/sweep')).json()).toEqual({ expired: 0, indeterminate: 0, failed: 0 });
+    expect(await (await internal('POST', '/internal/commands/sweep')).json()).toEqual({ expired: 0, indeterminate: 0, failed: 0, reservationsExpired: 0 });
   });
 
   it('claim returns the raw tag once and leaves dispatch_payload empty (review finding 1)', async () => {

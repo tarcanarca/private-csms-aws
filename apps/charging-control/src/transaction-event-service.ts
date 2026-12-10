@@ -22,6 +22,13 @@ import { DEFAULT_OBSERVATION, type ObservationOptions } from './session-service.
 
 export type TransactionEventOutcome = 'applied' | 'duplicate' | 'buffered' | 'stale';
 
+export interface IngestResult {
+  outcome: TransactionEventOutcome;
+  stream: StreamState;
+  /** True when this event created a session that consumed a reservation (ADR 0009 D13). */
+  consumedReservation?: boolean;
+}
+
 export interface IngestInput {
   stationId: string;
   transactionId: string;
@@ -29,7 +36,16 @@ export interface IngestInput {
   payloadHash: string;
   receivedAt: string;
   /** Present only on the sync Started path, which is the only way a session is created. */
-  start?: { auth: StartAuthorization; connectionId: string; ocppMessageId: string; remoteStartId: number | null };
+  start?: {
+    auth: StartAuthorization;
+    connectionId: string;
+    ocppMessageId: string;
+    remoteStartId: number | null;
+    /** The driver of the accepted idToken, or null (no token, or not accepted). */
+    driverId?: string | null;
+    /** Set when the start carried no idToken: an earlier Authorize on this connection may identify the driver (ADR 0009 D7). */
+    evidenceConnectionId?: string | null;
+  };
   /** Offers the new or ended session to remote commands (ADR 0008). Defaults to the default match window and the system clock. */
   observation?: ObservationOptions;
 }
@@ -54,7 +70,7 @@ export async function ingestTransactionEvent(
   tx: TransactionEventTx,
   input: IngestInput,
   log?: AnomalyLog,
-): Promise<{ outcome: TransactionEventOutcome; stream: StreamState }> {
+): Promise<IngestResult> {
   const { stationId, transactionId, data } = input;
   const locked = await tx.lockStream(stationId, transactionId);
   const existing = await tx.findEventHash(stationId, transactionId, data.seqNo);
@@ -68,6 +84,7 @@ export async function ingestTransactionEvent(
 
   let session: Session201 | null = recorded.sessionId ? await tx.getSession201(recorded.sessionId) : null;
   let stop: StoredStop | null = null;
+  let consumedReservation = false;
   const observation = input.observation ?? DEFAULT_OBSERVATION;
   const applied: number[] = [];
   for (const step of steps) {
@@ -106,6 +123,19 @@ export async function ingestTransactionEvent(
           observation.matchWindowMs,
           now,
         );
+        // A reservation the driver holds at this station is used by this session (ADR 0009 D13).
+        const used = await tx.observeReservationStart({
+          stationId,
+          sessionId: session.id,
+          driverId: input.start.driverId ?? null,
+          evidenceConnectionId: input.start.evidenceConnectionId ?? null,
+          wireReservationId: d.reservationId ?? null,
+          observedAt: now,
+        });
+        consumedReservation = used.outcome === 'consumed';
+        if (used.outcome === 'none' && used.anomaly) {
+          log?.warn({ stationId, transactionId, reason: used.reason }, 'session start did not consume a reservation');
+        }
         break;
       }
       case 'applyMeter':
@@ -133,7 +163,7 @@ export async function ingestTransactionEvent(
   const stream: StreamState = { ...next, sessionId: session?.id ?? recorded.sessionId };
   await tx.updateStream(stationId, transactionId, stream);
 
-  if (data.eventType === 'Started') return { outcome: 'applied', stream };
+  if (data.eventType === 'Started') return { outcome: 'applied', stream, consumedReservation };
   if (positionOf(stream, data.seqNo) === 'outside') {
     // Stored as evidence, never applied (ADR 0007 T7). Logged without payload.
     log?.warn({ stationId, transactionId, seqNo: data.seqNo, base: stream.baseSeqNo, ended: stream.endedSeqNo }, 'TransactionEvent outside the Started..Ended range');
@@ -176,8 +206,12 @@ export class TransactionEventService {
     const tag = req.idToken ? await this.access.resolveTag(req.idToken.idToken, req.idToken.type) : null;
     const data = startedData(req);
     const hash = transactionEventHash(data, tag?.hash ?? null);
+    let consumed = false;
     const stored = await this.repo.withTransaction(async (tx) => {
-      const { stream } = await ingestTransactionEvent(
+      // Lock order (ADR 0009 D14): the station row first, then the transaction stream that ingest locks. Before this change
+      // the stream was the first lock; a reservation change and a start of this station now serialize on the station.
+      await tx.lockStationForSessionStart(req.stationId);
+      const { stream, consumedReservation } = await ingestTransactionEvent(
         tx,
         {
           stationId: req.stationId,
@@ -190,6 +224,9 @@ export class TransactionEventService {
             connectionId: req.connectionId,
             ocppMessageId: req.ocppMessageId,
             remoteStartId: req.remoteStartId ?? null,
+            driverId: tag?.status === 'Accepted' ? (tag.driver?.id ?? null) : null,
+            // A token that was named is never second-guessed by an earlier Authorize.
+            evidenceConnectionId: req.idToken ? null : req.connectionId,
           },
           observation: this.observation,
         },
@@ -198,11 +235,14 @@ export class TransactionEventService {
       // A resend after a lost reply is a duplicate and returns the status stored at first start (ADR 0007 T9).
       const session = stream.sessionId ? await tx.getSession201(stream.sessionId) : null;
       if (!session) throw new Error(`Transaction ${req.transactionId}: no session after Started`);
+      consumed = consumedReservation === true;
       return session.authorizationStatus;
     });
     // A station that starts on its own learns its reservation from this answer (ADR 0009 D6). Only for a tag that was
     // accepted when the session started, so a resend answers the same way it did the first time. Read after the commit.
-    const driverGroupToken = stored === 'Accepted' && tag?.driver ? await this.access.groupTokenFor(req.stationId, tag.driver) : undefined;
+    // As in SessionService: the start that used the reservation keeps the token in its answer.
+    const driverGroupToken =
+      stored === 'Accepted' && tag?.driver ? (consumed ? tag.driver.groupToken : await this.access.groupTokenFor(req.stationId, tag.driver)) : undefined;
     return { authorizationStatus: stored, ...(driverGroupToken !== undefined && { driverGroupToken }) };
   }
 }
