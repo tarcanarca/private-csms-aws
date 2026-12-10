@@ -176,7 +176,7 @@ export class TransactionEventService {
     const tag = req.idToken ? await this.access.resolveTag(req.idToken.idToken, req.idToken.type) : null;
     const data = startedData(req);
     const hash = transactionEventHash(data, tag?.hash ?? null);
-    return this.repo.withTransaction(async (tx) => {
+    const stored = await this.repo.withTransaction(async (tx) => {
       const { stream } = await ingestTransactionEvent(
         tx,
         {
@@ -198,7 +198,11 @@ export class TransactionEventService {
       // A resend after a lost reply is a duplicate and returns the status stored at first start (ADR 0007 T9).
       const session = stream.sessionId ? await tx.getSession201(stream.sessionId) : null;
       if (!session) throw new Error(`Transaction ${req.transactionId}: no session after Started`);
-      return { authorizationStatus: session.authorizationStatus };
+      return session.authorizationStatus;
     });
+    // A station that starts on its own learns its reservation from this answer (ADR 0009 D6). Only for a tag that was
+    // accepted when the session started, so a resend answers the same way it did the first time. Read after the commit.
+    const driverGroupToken = stored === 'Accepted' && tag?.driver ? await this.access.groupTokenFor(req.stationId, tag.driver) : undefined;
+    return { authorizationStatus: stored, ...(driverGroupToken !== undefined && { driverGroupToken }) };
   }
 }

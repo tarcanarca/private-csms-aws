@@ -13,8 +13,20 @@ export interface AuthorizeRequest201 {
   iso15118CertificateHashData?: unknown[];
 }
 
+/** The token a 2.0.1 station matches against the `groupIdToken` of a reservation (ADR 0009 D6, D8). */
+export interface GroupIdToken201 {
+  idToken: string;
+  type: 'Central';
+}
+
 export interface IdTokenInfo201 {
   status: AuthorizationStatus;
+  groupIdToken?: GroupIdToken201;
+}
+
+/** A driver group token becomes a `Central` group id token. Never for a refused token: the decision carries none then. */
+export function groupIdTokenOf(driverGroupToken: string | undefined): { groupIdToken?: GroupIdToken201 } {
+  return driverGroupToken === undefined ? {} : { groupIdToken: { idToken: driverGroupToken, type: 'Central' } };
 }
 
 export interface AuthorizeResponse201 {
@@ -40,5 +52,5 @@ export function toCanonicalAuthorize(ctx: MessageContext, p: AuthorizeRequest201
 }
 
 export function fromAuthorizeDecision(d: AuthorizeDecision): AuthorizeResponse201 {
-  return { idTokenInfo: { status: d.status } };
+  return { idTokenInfo: { status: d.status, ...groupIdTokenOf(d.driverGroupToken) } };
 }

@@ -251,7 +251,11 @@ export const TransactionEventStartedRequestSchema = z.object({
 export type TransactionEventStartedRequest = z.infer<typeof TransactionEventStartedRequestSchema>;
 
 /** Null when the Started carried no idToken. A resend after a lost reply returns the status stored first. */
-export const TransactionEventStartedDecisionSchema = z.object({ authorizationStatus: AuthorizationStatusSchema.nullable() });
+export const TransactionEventStartedDecisionSchema = z.object({
+  authorizationStatus: AuthorizationStatusSchema.nullable(),
+  /** As in `AuthorizeDecisionSchema` (ADR 0009 D6): the driver group token, sent as `idTokenInfo.groupIdToken`. */
+  driverGroupToken: DriverGroupTokenSchema.optional(),
+});
 export type TransactionEventStartedDecision = z.infer<typeof TransactionEventStartedDecisionSchema>;
 
 /** Async TransactionEvent payload (Updated/Ended only). The idToken is never put on the queue (ADR 0007 F1). */

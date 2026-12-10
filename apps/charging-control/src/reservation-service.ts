@@ -1,4 +1,4 @@
-import type { CreateReservationRequest, OcppVersion, ReservationView } from '@csms/contracts';
+import type { CreateReservationRequest, ReservationView } from '@csms/contracts';
 import { deriveDriverGroupToken, NotFoundError } from '@csms/domain-access';
 import {
   calculateCapacity,
@@ -17,8 +17,8 @@ import { isOnline, type StationPolicy, type StationRepository } from '@csms/doma
 import type { Logger } from '@csms/observability';
 import type { AccessService } from './access-service.js';
 
-/** Why a reservation could not be created. `reservations_disabled` and `protocol_unavailable` come from this service. */
-export type ReservationRefusal = AdmissionRefusal | 'reservations_disabled' | 'protocol_unavailable';
+/** Why a reservation could not be created. `reservations_disabled` comes from this service, the rest from the admission rules. */
+export type ReservationRefusal = AdmissionRefusal | 'reservations_disabled';
 
 export class ReservationRefusedError extends Error {
   constructor(readonly refusal: ReservationRefusal) {
@@ -29,7 +29,6 @@ export class ReservationRefusedError extends Error {
 
 const MESSAGES: Record<ReservationRefusal, string> = {
   reservations_disabled: 'Creating reservations is not enabled',
-  protocol_unavailable: 'Reservations are not available for this station\'s OCPP version yet',
   invalid_expiry: 'expiresAt is outside the allowed range',
   driver_inactive: 'The driver is not active',
   driver_has_reservation: 'The driver already has a reservation that is still held',
@@ -42,7 +41,6 @@ const MESSAGES: Record<ReservationRefusal, string> = {
 /** HTTP answer for each refusal. A fixed table, so the same facts always give the same status and code. */
 export const REFUSAL_HTTP: Record<ReservationRefusal, { status: number; code: string }> = {
   reservations_disabled: { status: 503, code: 'reservations_disabled' },
-  protocol_unavailable: { status: 409, code: 'reservation_protocol_unavailable' },
   invalid_expiry: { status: 422, code: 'invalid_expiry' },
   driver_inactive: { status: 422, code: 'driver_inactive' },
   driver_has_reservation: { status: 409, code: 'driver_has_reservation' },
@@ -63,11 +61,6 @@ export class ConflictingReservationKeyError extends Error {
 export interface ReservationServiceOptions {
   enabled: boolean;
   timings?: Pick<ReservationTimings, 'expiryMinSeconds' | 'expiryMaxSeconds'>;
-  /**
-   * OCPP versions a reservation can be created for. OCPP 1.6 only for now: the 2.0.1 charger recognises the driver through
-   * `groupIdToken`, which is built in a later task (ADR 0009), and without it the reservation would hold a slot for nobody.
-   */
-  protocols?: ReadonlySet<OcppVersion>;
   clock?: () => Date;
 }
 
@@ -113,7 +106,6 @@ function oldest(...times: Array<string | null>): string | null {
  */
 export class ReservationService {
   private readonly timings: Pick<ReservationTimings, 'expiryMinSeconds' | 'expiryMaxSeconds'>;
-  private readonly protocols: ReadonlySet<OcppVersion>;
   private readonly clock: () => Date;
 
   constructor(
@@ -125,7 +117,6 @@ export class ReservationService {
     private readonly opts: ReservationServiceOptions = { enabled: false },
   ) {
     this.timings = opts.timings ?? DEFAULT_RESERVATION_TIMINGS;
-    this.protocols = opts.protocols ?? new Set<OcppVersion>(['1.6']);
     this.clock = opts.clock ?? (() => new Date());
   }
 
@@ -157,7 +148,6 @@ export class ReservationService {
 
       const facts = await tx.readStationFacts(stationId);
       if (!facts) throw new NotFoundError('Station');
-      if (facts.protocolVersion !== null && !this.protocols.has(facts.protocolVersion)) throw new ReservationRefusedError('protocol_unavailable');
 
       const slots = facts.protocolVersion === '1.6' ? slotsFrom16(facts.connectors) : facts.protocolVersion === '2.0.1' ? slotsFrom201(facts.evseConnectors) : [];
       const atStation = await tx.listOpenForStation(stationId);

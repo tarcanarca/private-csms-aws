@@ -200,7 +200,8 @@ describe('ReservationService.create (ADR 0009 D4, D10)', () => {
       ['no_inventory', { facts: facts({ connectors: [] }) }],
       ['no_capacity', { facts: facts({ connectors: [{ connectorId: 1, status: 'Faulted' }] }) }],
       ['no_capacity', { facts: facts({ occupiedSlotIds: [1, 2] }) }],
-      ['protocol_unavailable', { facts: facts({ protocolVersion: '2.0.1', evseConnectors: [{ evseId: 1, connectorId: 1, status: 'Available' }] }) }],
+      ['no_inventory', { facts: facts({ protocolVersion: '2.0.1', connectors: [], evseConnectors: [] }) }],
+      ['no_capacity', { facts: facts({ protocolVersion: '2.0.1', connectors: [], evseConnectors: [{ evseId: 1, connectorId: 1, status: 'Faulted' }] }) }],
       ['capability_unknown', { facts: facts({ protocolVersion: null, connectors: [], capability: { support: 'Unknown', enabled: null } }) }],
     ];
     it.each(cases)('%s', async (expected, o, body) => {
@@ -209,6 +210,23 @@ describe('ReservationService.create (ADR 0009 D4, D10)', () => {
       expect(t.mem.rows()).toHaveLength(0);
       expect(t.mem.enqueued()).toEqual([]);
     });
+  });
+
+  it('reserves OCPP 2.0.1 stations by EVSE: connectors of one EVSE are one slot, and the connector inventory is not used', async () => {
+    const evse = (evseId: number, connectorId: number, status: string | null = 'Available') => ({ evseId, connectorId, status });
+    const twoConnectorsOnOneEvse = facts({ protocolVersion: '2.0.1', connectors: [], evseConnectors: [evse(1, 1), evse(1, 2)] });
+    const t = setup({ facts: twoConnectorsOnOneEvse, station: station({ protocolVersion: '2.0.1' }) });
+    expect((await t.service.create('CS-1', 'k', req())).created).toBe(true);
+    // One EVSE is one slot: a second driver finds none, although the EVSE has two connectors.
+    const other = '11111111-1111-4111-8111-111111111111';
+    const second = new ReservationService(t.mem.repo, { getDriver: async () => driver({ id: other }) }, { getStation: async () => station() }, POLICY, { info: () => undefined }, { enabled: true, clock: () => NOW });
+    expect(await refusal(second.create('CS-1', 'k2', req({ driverId: other })))).toBe('no_capacity');
+    // A second EVSE makes room.
+    const roomy = setup({ facts: facts({ protocolVersion: '2.0.1', connectors: [], evseConnectors: [evse(1, 1), evse(2, 1)] }) });
+    expect((await roomy.service.create('CS-1', 'k', req())).created).toBe(true);
+    // An EVSE whose connectors are all faulted or unavailable is no slot, EVSE 0 is the station and never a slot.
+    const none = setup({ facts: facts({ protocolVersion: '2.0.1', connectors: [], evseConnectors: [evse(0, 1), evse(1, 1, 'Faulted'), evse(1, 2, 'Unavailable')] }) });
+    expect(await refusal(none.service.create('CS-1', 'k', req()))).toBe('no_capacity');
   });
 
   it('counts conflict-active reservations at the station and at other stations for the driver', async () => {
@@ -243,7 +261,7 @@ describe('ReservationService.create (ADR 0009 D4, D10)', () => {
 
 describe('refusal answers', () => {
   const all: ReservationRefusal[] = [
-    'reservations_disabled', 'protocol_unavailable', 'invalid_expiry', 'driver_inactive', 'driver_has_reservation',
+    'reservations_disabled', 'invalid_expiry', 'driver_inactive', 'driver_has_reservation',
     'capability_unknown', 'not_supported', 'no_inventory', 'no_capacity',
   ];
   it('every refusal has its own status and code, 4xx except a disabled feature', () => {
