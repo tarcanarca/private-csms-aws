@@ -8,7 +8,7 @@ import { Ocpp16Session } from './session.js';
 const NOW = new Date('2026-11-19T10:00:00.000Z');
 const accepted: BootDecision = { status: 'Accepted', intervalSeconds: 300, serverTime: NOW.toISOString() };
 
-function make(overrides: Partial<ControlPort> = {}, publish: InboundPublisher['publish'] = async () => undefined) {
+function make(overrides: Partial<ControlPort> = {}, publish: InboundPublisher['publish'] = async () => undefined, onBootAccepted?: () => void) {
   const publisher = { publish: vi.fn(publish) };
   const control = {
     authenticate: vi.fn(async () => true),
@@ -24,6 +24,7 @@ function make(overrides: Partial<ControlPort> = {}, publish: InboundPublisher['p
     publisher,
     logger: createLogger('test', 'silent'),
     clock: () => NOW,
+    ...(onBootAccepted && { onBootAccepted }),
   });
   return { control, session, publisher };
 }
@@ -183,5 +184,29 @@ describe('Ocpp16Session', () => {
     const { session } = make();
     expect(await session.handleMessage('[3,"zz",{}]')).toBeNull();
     expect(await session.handleMessage('[4,"zz","GenericError","",{}]')).toBeNull();
+  });
+});
+describe('Ocpp16Session onBootAccepted (ADR 0009 D9)', () => {
+  const boot = (id = 'b1') => call(id, 'BootNotification', { chargePointVendor: 'ACME', chargePointModel: 'Z1' });
+  it('fires when the boot was Accepted, on every accepted boot', async () => {
+    const hook = vi.fn();
+    const { session } = make({}, undefined, hook);
+    await session.handleMessage(boot('b1'));
+    await session.handleMessage(boot('b2'));
+    expect(hook).toHaveBeenCalledTimes(2);
+  });
+  it.each(['Pending', 'Rejected'] as const)('does not fire for a %s boot', async (status) => {
+    const hook = vi.fn();
+    const { session } = make({ boot: vi.fn(async () => ({ ...accepted, status })) }, undefined, hook);
+    await session.handleMessage(boot());
+    expect(hook).not.toHaveBeenCalled();
+  });
+  it('does not fire for other messages, an invalid boot, or when Control is unavailable', async () => {
+    const hook = vi.fn();
+    const { session } = make({ boot: vi.fn(async () => { throw new ControlUnavailableError('down'); }) }, undefined, hook);
+    await session.handleMessage(call('h', 'Heartbeat', {}));
+    await session.handleMessage(call('b', 'BootNotification', { chargePointVendor: 'ACME' }));
+    await session.handleMessage(boot());
+    expect(hook).not.toHaveBeenCalled();
   });
 });

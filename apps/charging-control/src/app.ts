@@ -6,6 +6,7 @@ import {
   ClaimCommandRequestSchema,
   CommandStateSchema,
   ConnectivityEventSchema,
+  ReservationCapabilityReportSchema,
   CreateDriverRequestSchema,
   CreateStationRequestSchema,
   EnrolTagRequestSchema,
@@ -30,6 +31,7 @@ import { ConflictingEventError, decodeSessionCursor, UnknownTransactionError } f
 import {
   PgAccessRepository,
   PgAuthorizationEvidenceRepository,
+  PgStationCapabilityRepository,
   PgCommandRepository,
   PgInboundEventRepository,
   PgSessionReadRepository,
@@ -55,6 +57,7 @@ import { InboundEventService } from './inbound-event-service.js';
 import { SessionQueryService } from './session-query-service.js';
 import { SessionService } from './session-service.js';
 import { TransactionEventService } from './transaction-event-service.js';
+import { ReservationCapabilityService } from './reservation-capability-service.js';
 import { StationService } from './station-service.js';
 
 function tokenMatches(header: string | undefined, expected: string): boolean {
@@ -101,6 +104,12 @@ export function buildApp(deps: {
     new PgSessionReadRepository(pool),
     timings,
     logger,
+    deps.clock,
+  );
+  const reservationCapability = new ReservationCapabilityService(
+    new PgStationCapabilityRepository(pool),
+    new PgStationRepository(pool),
+    config.policy,
     deps.clock,
   );
   const sessionQueries = new SessionQueryService(new PgSessionReadRepository(pool));
@@ -220,6 +229,14 @@ export function buildApp(deps: {
     return result;
   });
 
+  // Gateway: what a post-boot probe found. 404 for an unknown station. `applied: false` is a normal answer (stale or resent).
+  app.post('/internal/stations/:stationId/reservation-capability', async (req, reply) => {
+    const { stationId } = z.object({ stationId: StationIdSchema }).parse(req.params);
+    const result = await reservationCapability.record(stationId, ReservationCapabilityReportSchema.parse(req.body));
+    if (!result) return reply.code(404).send({ error: { code: 'not_found', message: 'Station not found' } });
+    return result;
+  });
+
   app.post('/internal/ocpp/authorize', async (req) => {
     const body = AuthorizeRequestSchema.parse(req.body);
     return access.authorize(body);
@@ -267,6 +284,14 @@ export function buildApp(deps: {
     const { station, password } = await service.createStation(body);
     // The password is shown exactly once; only its hash is stored.
     return reply.code(201).send({ ...station, password });
+  });
+
+  // Reservation capability and slot capacity (ADR 0009). `basis: last_known` means the station is not online now.
+  app.get('/api/v1/stations/:stationId/reservation-capacity', async (req, reply) => {
+    const { stationId } = z.object({ stationId: StationIdSchema }).parse(req.params);
+    const status = await reservationCapability.status(stationId);
+    if (!status) return reply.code(404).send({ error: { code: 'not_found', message: 'Station not found' } });
+    return status;
   });
 
   app.get('/api/v1/stations/:stationId', async (req, reply) => {

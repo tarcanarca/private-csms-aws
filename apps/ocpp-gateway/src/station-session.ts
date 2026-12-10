@@ -16,4 +16,9 @@ export interface SessionOptions {
   publisher: InboundPublisher;
   logger: Logger;
   clock?: () => Date;
+  /**
+   * Called when a BootNotification was Accepted. The reply is not written yet: the server runs the real action only after
+   * the CALLRESULT was written (ADR 0009 D9).
+   */
+  onBootAccepted?: () => void;
 }

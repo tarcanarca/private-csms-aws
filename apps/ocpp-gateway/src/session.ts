@@ -92,6 +92,7 @@ export class Ocpp16Session implements StationSession {
         // Sync contract: the answer below exists only after Control committed it.
         const decision = await this.opts.control.boot(request);
         this.bootStatus = decision.status;
+        if (decision.status === 'Accepted') this.opts.onBootAccepted?.();
         return fromBootDecision(decision);
       }
       case 'Authorize': {

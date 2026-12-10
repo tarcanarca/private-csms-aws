@@ -8,3 +8,4 @@ export * from './inbound-repository.js';
 export * from './session-read-repository.js';
 export * from './transaction-event-repository.js';
 export * from './command-repository.js';
+export * from './station-capability-repository.js';

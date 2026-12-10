@@ -17,6 +17,8 @@ import startRequestOut from './schemas/RequestStartTransactionRequest.json' with
 import startResponseOut from './schemas/RequestStartTransactionResponse.json' with { type: 'json' };
 import stopRequestOut from './schemas/RequestStopTransactionRequest.json' with { type: 'json' };
 import stopResponseOut from './schemas/RequestStopTransactionResponse.json' with { type: 'json' };
+import getVariablesRequest from './schemas/GetVariablesRequest.json' with { type: 'json' };
+import getVariablesResponse from './schemas/GetVariablesResponse.json' with { type: 'json' };
 import { ErrorCode, OcppCallError } from './errors.js';
 
 /** Actions Phase 3 supports, with their OCA JSON schemas (see schemas/SOURCES.md). */
@@ -196,4 +198,28 @@ export function parseRemoteStartResponse(payload: unknown): OutboundResponse {
 /** Station's RequestStopTransaction response: `ok:false` when it is not schema-valid. */
 export function parseRemoteStopResponse(payload: unknown): OutboundResponse {
   return parseOutboundResponse('STOP', payload);
+}
+
+// ---------- GetVariables (reservation capability probe, ADR 0009 D9) ----------
+const getVariablesRequestValidator = ajv.compile(getVariablesRequest);
+const getVariablesResponseValidator = ajv.compile(getVariablesResponse);
+export interface GetVariableResult201 {
+  attributeStatus: 'Accepted' | 'Rejected' | 'UnknownComponent' | 'UnknownVariable' | 'NotSupportedAttributeType';
+  attributeType?: 'Actual' | 'Target' | 'MinSet' | 'MaxSet';
+  attributeValue?: string;
+  component: { name: string; instance?: string; evse?: { id: number; connectorId?: number } };
+  variable: { name: string; instance?: string };
+}
+/** Throws OutboundPayloadError if our GetVariables payload violates the schema. */
+export function validateGetVariablesRequest(payload: unknown): void {
+  if (getVariablesRequestValidator(payload)) return;
+  const errors = (getVariablesRequestValidator.errors ?? []).map(describe);
+  throw new OutboundPayloadError(`Outbound GetVariables payload is invalid: ${errors.join('; ')}`, errors);
+}
+/** Station's GetVariables response: `ok:false` (an invalid response) when it is not schema-valid. */
+export function parseGetVariablesResponse(payload: unknown): { ok: true; results: GetVariableResult201[] } | { ok: false; reason: string } {
+  if (!getVariablesResponseValidator(payload)) {
+    return { ok: false, reason: (getVariablesResponseValidator.errors ?? []).map(describe).join('; ') || 'Response does not conform to schema' };
+  }
+  return { ok: true, results: (payload as { getVariableResult: GetVariableResult201[] }).getVariableResult };
 }

@@ -570,6 +570,98 @@ export const ConnectorViewSchema = z.object({
 });
 export type ConnectorView = z.infer<typeof ConnectorViewSchema>;
 
+// ---------- Reservation capability and capacity (ADR 0009 D3, D9, D10) ----------
+
+/** Whether a station can hold a station-level reservation. `Unknown` is not `Unsupported`: it blocks dispatch but is not a verdict. */
+export const ReservationSupportSchema = z.enum(['Supported', 'Unsupported', 'Unknown']);
+export type ReservationSupport = z.infer<typeof ReservationSupportSchema>;
+
+/** Why a probe produced no observation. Fixed vocabulary: never text from the charger. */
+export const ProbeFailureSchema = z.enum(['timeout', 'call_error', 'connection_lost', 'invalid_response', 'not_sent']);
+export type ProbeFailure = z.infer<typeof ProbeFailureSchema>;
+
+/**
+ * What the probe read, reduced to fixed words (for example `available: 'true'`). Kept as evidence next to the verdict.
+ * Bounded so a charger cannot make Control store arbitrary data.
+ */
+export const CapabilityEvidenceSchema = z
+  .record(z.string().min(1).max(40), z.string().min(1).max(40))
+  .refine((e) => Object.keys(e).length <= 10, 'at most 10 evidence entries');
+export type CapabilityEvidence = z.infer<typeof CapabilityEvidenceSchema>;
+
+export const ReservationObservationSchema = z.object({
+  support: ReservationSupportSchema,
+  /** OCPP 2.0.1 `ReservationCtrlr.Enabled`. Null where the protocol has no such flag (1.6) or it could not be read. */
+  enabled: z.boolean().nullable(),
+  evidence: CapabilityEvidenceSchema,
+});
+export type ReservationObservation = z.infer<typeof ReservationObservationSchema>;
+
+/** Gateway -> Control: POST /internal/stations/:id/reservation-capability. One report per probe, observed or failed. */
+export const ReservationCapabilityReportSchema = z.object({
+  /** The connection the probe ran on. It only changes the station's current capability while it is the current connection. */
+  connectionId: z.string().uuid(),
+  ocppVersion: OcppVersionSchema,
+  /** The message id of the probe CALL. With the connection it makes the report idempotent. */
+  ocppMessageId: z.string().min(1).max(36),
+  /** Gateway clock when the CALL was sent. Orders probes of one station. */
+  probedAt: z.string().datetime(),
+  result: z.discriminatedUnion('outcome', [
+    z.object({ outcome: z.literal('Observed'), observation: ReservationObservationSchema }),
+    z.object({ outcome: z.literal('Failed'), failure: ProbeFailureSchema }),
+  ]),
+});
+export type ReservationCapabilityReport = z.infer<typeof ReservationCapabilityReportSchema>;
+
+export const ReservationCapabilityResultSchema = z.object({
+  recorded: z.literal(true),
+  /** False when the report was kept as evidence only (stale connection, older probe, or a resend). */
+  applied: z.boolean(),
+});
+export type ReservationCapabilityResult = z.infer<typeof ReservationCapabilityResultSchema>;
+
+/** Operator view of the station's current reservation capability. */
+export const ReservationCapabilityViewSchema = z.object({
+  support: ReservationSupportSchema,
+  enabled: z.boolean().nullable(),
+  ocppVersion: OcppVersionSchema.nullable(),
+  /** When the last successful observation was made. A later failed probe does not erase it. Null before the first one. */
+  observedAt: z.string().nullable(),
+  evidence: CapabilityEvidenceSchema,
+  lastProbeAt: z.string().nullable(),
+  lastProbeOutcome: z.enum(['Observed', 'Failed']).nullable(),
+  lastProbeFailure: ProbeFailureSchema.nullable(),
+});
+export type ReservationCapabilityView = z.infer<typeof ReservationCapabilityViewSchema>;
+
+/**
+ * Operator view of reservation slots at a station. `basis` says how far to trust it: `last_known` when the station is not
+ * currently online, so the numbers come from the last status the station reported.
+ */
+export const ReservationCapacityViewSchema = z.object({
+  /** Slots seen at all: 1.6 connectors above zero, or 2.0.1 EVSEs above zero. Zero means unknown inventory. */
+  discovered: z.number().int().min(0),
+  /** Discovered slots not explicitly Unavailable or Faulted. */
+  usable: z.number().int().min(0),
+  /** Usable slots with an active session. */
+  occupied: z.number().int().min(0),
+  /** Conflict-active reservations at the station. */
+  reserved: z.number().int().min(0),
+  remaining: z.number().int().min(0),
+  overbooked: z.boolean(),
+  /** Latest status time among the slots counted. Null when nothing was observed. */
+  observedAt: z.string().nullable(),
+  basis: z.enum(['live', 'last_known']),
+});
+export type ReservationCapacityView = z.infer<typeof ReservationCapacityViewSchema>;
+
+export const StationReservationStatusViewSchema = z.object({
+  stationId: StationIdSchema,
+  capability: ReservationCapabilityViewSchema,
+  capacity: ReservationCapacityViewSchema,
+});
+export type StationReservationStatusView = z.infer<typeof StationReservationStatusViewSchema>;
+
 export const ErrorBodySchema = z.object({
   error: z.object({ code: z.string(), message: z.string() }),
 });

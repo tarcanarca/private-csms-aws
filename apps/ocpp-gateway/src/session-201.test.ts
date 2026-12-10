@@ -10,7 +10,7 @@ const NOW = new Date('2026-12-04T10:00:00.000Z');
 const accepted: BootDecision = { status: 'Accepted', intervalSeconds: 300, serverTime: NOW.toISOString() };
 const BOOT = { reason: 'PowerUp', chargingStation: { vendorName: 'ACME', model: 'Z2', serialNumber: 'SN9', modem: { iccid: '8931', imsi: '2401' } } };
 
-function make(overrides: Partial<ControlPort> = {}) {
+function make(overrides: Partial<ControlPort> = {}, onBootAccepted?: () => void) {
   const publisher = { publish: vi.fn(async () => undefined) };
   const control = {
     authenticate: vi.fn(async () => true),
@@ -27,6 +27,7 @@ function make(overrides: Partial<ControlPort> = {}) {
     publisher,
     logger: createLogger('test', 'silent'),
     clock: () => NOW,
+    ...(onBootAccepted && { onBootAccepted }),
   });
   return { control, session, publisher };
 }
@@ -154,5 +155,23 @@ describe('Ocpp201Session', () => {
     };
     const ended = { ...STARTED, eventType: 'Ended', seqNo: 2, triggerReason: 'EVCommunicationLost' };
     expect(parse(await session.handleMessage(call('e', 'TransactionEvent', ended))).slice(0, 3)).toEqual([4, 'e', 'InternalError']);
+  });
+});
+describe('Ocpp201Session onBootAccepted (ADR 0009 D9)', () => {
+  it('fires when the boot was Accepted, and not for Pending, Rejected, an invalid boot or other messages', async () => {
+    const hook = vi.fn();
+    await make({}, hook).session.handleMessage(call('b1', 'BootNotification', BOOT));
+    expect(hook).toHaveBeenCalledTimes(1);
+    for (const status of ['Pending', 'Rejected'] as const) {
+      const h = vi.fn();
+      const { session } = make({ boot: vi.fn(async () => ({ ...accepted, status })) }, h);
+      await session.handleMessage(call('b', 'BootNotification', BOOT));
+      expect(h).not.toHaveBeenCalled();
+    }
+    const h = vi.fn();
+    const { session } = make({}, h);
+    await session.handleMessage(call('b', 'BootNotification', { reason: 'PowerUp' }));
+    await session.handleMessage(call('h', 'Heartbeat', {}));
+    expect(h).not.toHaveBeenCalled();
   });
 });

@@ -11,6 +11,7 @@ import * as ocpp16 from '@csms/ocpp-1.6';
 import * as ocpp201 from '@csms/ocpp-2.0.1';
 import type { ControlPort } from './control-client.js';
 import { ControlUnavailableError } from './control-client.js';
+import { OutboundCalls } from './outbound-calls.js';
 import type { PendingResult } from './pending-calls.js';
 import type { ConnectionDirectory, ConnectionHandle, Subprotocol } from './server.js';
 
@@ -29,6 +30,8 @@ export interface CommandDeliveryOptions {
   /** Outcome publish retries: one delay per retry after the first attempt. Default 100 ms, 500 ms, 2 s. */
   publishRetryDelaysMs?: readonly number[];
   newMessageId?: () => string;
+  /** Shared with the capability probe so both queue behind one another per station. Defaults to a private one. */
+  calls?: OutboundCalls;
 }
 
 const PROTOCOLS = {
@@ -69,8 +72,8 @@ export class CommandDelivery {
   private readonly clock: () => Date;
   private readonly retryDelays: readonly number[];
   private readonly newMessageId: () => string;
-  /** One CALL at a time per station (OCPP allows one outstanding CALL). */
-  private readonly chains = new Map<string, Promise<unknown>>();
+  /** Shared with the capability probe: one CALL at a time per station (OCPP allows one outstanding CALL). */
+  private readonly calls: OutboundCalls;
 
   constructor(
     private readonly connections: ConnectionDirectory,
@@ -82,18 +85,12 @@ export class CommandDelivery {
     this.clock = opts.clock ?? (() => new Date());
     this.retryDelays = opts.publishRetryDelaysMs ?? [100, 500, 2_000];
     this.newMessageId = opts.newMessageId ?? randomUUID;
+    this.calls = opts.calls ?? new OutboundCalls();
   }
 
   /** Claims one command and sends it on the station's local connection. Throws only on programming errors. */
   deliver(stationId: string, commandId: string): Promise<DeliveryResult> {
-    const prev = this.chains.get(stationId) ?? Promise.resolve();
-    const run = prev.then(() => this.deliverNow(stationId, commandId));
-    const tail = run.catch(() => undefined);
-    this.chains.set(stationId, tail);
-    void tail.then(() => {
-      if (this.chains.get(stationId) === tail) this.chains.delete(stationId);
-    });
-    return run;
+    return this.calls.serialize(stationId, () => this.deliverNow(stationId, commandId));
   }
 
   /** Delivers the station's Queued commands one after another in creation order (after an epoch was obtained). */
@@ -167,21 +164,12 @@ export class CommandDelivery {
       return { delivered: false, commandId, reason: 'local_validation' };
     }
 
-    // Register before writing, so a fast response cannot arrive first.
-    const pending = connection.pendingCalls.register(ocppMessageId, this.opts.commandResponseTimeoutMs);
-    let notSent = false;
-    try {
-      connection.send(frame);
-    } catch {
-      // The socket was not open (or refused the write), so the CALL was provably not written. Clear the pending
-      // entry and its timer, and report a definite outcome instead of an ambiguous one.
-      notSent = true;
-      connection.pendingCalls.failOne(ocppMessageId);
-    }
-    const settled = await pending;
-    const { outcome, detail } = notSent
-      ? { outcome: 'CallError' as const, detail: 'not_sent' }
-      : mapOutcome(settled, command.commandType, proto.parseResponse);
+    // The shared executor registers before writing and settles once (see OutboundCalls).
+    const settled = await this.calls.send(connection, ocppMessageId, frame, this.opts.commandResponseTimeoutMs);
+    const { outcome, detail } =
+      settled.kind === 'not_sent'
+        ? { outcome: 'CallError' as const, detail: 'not_sent' }
+        : mapOutcome(settled, command.commandType, proto.parseResponse);
     log.info({ attemptId, outcome }, 'command outcome');
     await publish(outcome, detail);
     return { delivered: true, commandId, attemptId, outcome };

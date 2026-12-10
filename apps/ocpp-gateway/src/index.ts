@@ -1,6 +1,8 @@
-export { GatewayServer, selectSubprotocol, type Subprotocol, type ConnectionHandle, type ConnectionDirectory, type ConnectionContext, type ConnectionLifecycle } from './server.js';
+export { GatewayServer, selectSubprotocol, type Subprotocol, type ConnectionHandle, type ConnectionDirectory, type ConnectionContext, type ConnectionLifecycle, type GatewayHooks } from './server.js';
 export { PendingCalls, type PendingResult } from './pending-calls.js';
 export { CommandDelivery, type CommandDeliveryOptions, type DeliveryResult } from './command-delivery.js';
+export { OutboundCalls, type CallOutcome } from './outbound-calls.js';
+export { ReservationCapabilityProbe, type CapabilityReportPort, type ReservationProbeOptions } from './capability-probe.js';
 export { Ocpp16Session } from './session.js';
 export { Ocpp201Session } from './session-201.js';
 export type { StationSession, SessionOptions } from './station-session.js';

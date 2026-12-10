@@ -59,7 +59,16 @@ export interface ConnectionLifecycle {
   /** Graceful drain: release leases, unsubscribe, close clients. */
   stop(): Promise<void>;
 }
+/**
+ * Actions the server triggers on protocol events. Each must not throw and must not block: it runs beside the OCPP reply
+ * path, after the reply was written.
+ */
+export interface GatewayHooks {
+  /** A BootNotification was Accepted and its CALLRESULT is on the socket (ADR 0009 D9: the capability probe starts here). */
+  onBootAccepted?(stationId: string, connectionId: string): void;
+}
 /** What CommandDelivery needs from the server. */
+
 export interface ConnectionDirectory {
   getConnection(stationId: string): ConnectionHandle | undefined;
 }
@@ -123,6 +132,7 @@ export class GatewayServer {
     private readonly clock: () => Date = () => new Date(),
     private readonly connectivity?: ConnectivityReporter,
     private readonly lifecycle?: ConnectionLifecycle,
+    private readonly hooks: GatewayHooks = {},
   ) {
     this.wss = new WebSocketServer({
       noServer: true,
@@ -253,6 +263,8 @@ export class GatewayServer {
       void this.connectivity?.connected(stationId, connectionId);
     }
 
+    // Actions a session asked for while handling one message. They run only after that message's CALLRESULT was written.
+    let afterReply: Array<() => void> = [];
     const session = adapter.session({
       stationId,
       connectionId,
@@ -260,6 +272,7 @@ export class GatewayServer {
       publisher: this.publisher,
       logger: log,
       clock: this.clock,
+      onBootAccepted: () => afterReply.push(() => this.hooks.onBootAccepted?.(stationId, connectionId)),
     });
     // The protocol allows one in-flight CALL; serialize defensively and bound the backlog.
     let chain: Promise<void> = Promise.resolve();
@@ -291,9 +304,15 @@ export class GatewayServer {
       chain = chain
         .then(async () => {
           const reply = await session.handleMessage(raw);
-          if (reply !== null && ws.readyState === ws.OPEN) ws.send(reply);
+          const actions = afterReply;
+          afterReply = [];
+          if (reply === null || ws.readyState !== ws.OPEN) return;
+          ws.send(reply);
+          // Only a CALLRESULT counts: a CALLERROR means the station was not told "Accepted".
+          if (reply.startsWith('[3,')) for (const action of actions) this.runHook(action, log);
         })
         .catch((err: unknown) => {
+          afterReply = [];
           log.error({ err }, 'session failure');
           if (ws.readyState === ws.OPEN) ws.send(adapter.internalError());
         })
@@ -308,6 +327,14 @@ export class GatewayServer {
       void this.connectivity?.disconnected(stationId, connectionId);
       this.lifecycle?.onClosed(stationId, connectionId);
     });
+  }
+
+  private runHook(action: () => void, log: Logger): void {
+    try {
+      action();
+    } catch (err) {
+      log.error({ err: err instanceof Error ? err.message : String(err) }, 'gateway hook failed');
+    }
   }
 
   private pingAll(): void {

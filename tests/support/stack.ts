@@ -6,7 +6,7 @@ import { createPool, type Pool } from '@csms/persistence';
 import { createLogger, type Logger } from '@csms/observability';
 import { createEventHandler, HttpControlEventsClient } from '@csms/charging-event-processor';
 import { PublishUnavailableError, QueueConsumer, SqsInboundPublisher, WakeupPublisher, createSqsClient, readLease, type InboundPublisher, type MessageMeta } from '@csms/messaging';
-import { CommandDelivery, ConnectivityReporter, GatewayServer, HttpControlClient, createRedisOwnership, type GatewayConfig } from '@csms/ocpp-gateway';
+import { CommandDelivery, ConnectivityReporter, GatewayServer, HttpControlClient, OutboundCalls, ReservationCapabilityProbe, createRedisOwnership, type GatewayConfig, type GatewayHooks } from '@csms/ocpp-gateway';
 import type { FastifyInstance } from 'fastify';
 import { coordinatorLoginUrl } from './db.js';
 
@@ -28,6 +28,8 @@ export function gatewayConfig(over: Partial<GatewayConfig> & { controlBaseUrl: s
     connectivityTimeoutMs: 2_000,
     commandClaimTimeoutMs: 2_000,
     commandResponseTimeoutMs: 30_000,
+    reservationProbeTimeoutMs: 5_000,
+    capabilityReportTimeoutMs: 2_000,
     inboundQueueUrl: 'http://unused.invalid/queue',
     awsRegion: 'elasticmq',
     sqsEndpoint: undefined,
@@ -74,6 +76,11 @@ export async function startGateway(
     publisher?: InboundPublisher;
     /** Enables ownership (lease, wakeups, delivery on connect). `over.gatewayInstanceId`, `leaseTtlMs`, `leaseRenewMs` apply. */
     redis?: { url: string; keyPrefix?: string };
+    /**
+     * Runs the reservation capability probe after an accepted boot, like the real gateway. Off by default: the probe sends a
+     * CALL to the station, and many tests count or await the CALLs the server sends (parity exception, rule E1).
+     */
+    probe?: boolean;
   } = {},
 ) {
   const log = opts.logger ?? logger;
@@ -82,6 +89,7 @@ export async function startGateway(
     authMs: config.authTimeoutMs,
     connectivityMs: config.connectivityTimeoutMs,
     claimMs: config.commandClaimTimeoutMs,
+    capabilityMs: config.capabilityReportTimeoutMs,
     bootMs: config.bootTimeoutMs,
     authorizeMs: config.authorizeTimeoutMs,
     startTransactionMs: config.startTransactionTimeoutMs,
@@ -98,12 +106,19 @@ export async function startGateway(
         retryBaseMs: 50,
       })
     : undefined;
-  const server = new GatewayServer(config, control, publisherPort, log, () => new Date(), reporter, ownership);
+  const calls = new OutboundCalls();
+  const hooks: GatewayHooks = {};
+  const server = new GatewayServer(config, control, publisherPort, log, () => new Date(), reporter, ownership, hooks);
   const delivery = new CommandDelivery(server, control, publisherPort, log, {
     gatewayInstanceId: config.gatewayInstanceId,
     commandResponseTimeoutMs: config.commandResponseTimeoutMs,
     publishRetryDelaysMs: [50, 100],
+    calls,
   });
+  if (opts.probe) {
+    const probe = new ReservationCapabilityProbe(server, control, log, { responseTimeoutMs: config.reservationProbeTimeoutMs, calls });
+    hooks.onBootAccepted = (stationId, connectionId) => void probe.probe(stationId, connectionId);
+  }
   ownership?.bindDelivery(delivery);
   await ownership?.start();
   const port = await server.start();
