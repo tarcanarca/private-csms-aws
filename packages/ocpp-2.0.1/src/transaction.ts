@@ -1,12 +1,12 @@
 /** Protocol adapter: OCPP 2.0.1 TransactionEvent and meter values <-> canonical contracts (ADR 0007 T8, T11). */
 import type {
-  AuthorizationStatus,
   IdTokenType,
   MeterValue,
   SampledValue,
   TransactionEventStartedDecision,
   TransactionEventStartedRequest,
 } from '@csms/contracts';
+import { groupIdTokenOf, type IdTokenInfo201 } from './authorize.js';
 
 export interface SampledValue201 {
   value: number;
@@ -36,7 +36,7 @@ export interface TransactionEventRequest201 {
 }
 
 export interface TransactionEventResponse201 {
-  idTokenInfo?: { status: AuthorizationStatus };
+  idTokenInfo?: IdTokenInfo201;
 }
 
 export interface TransactionContext {
@@ -102,5 +102,7 @@ export function toCanonicalTransactionEventStarted(ctx: TransactionContext, p: T
 
 /** `idTokenInfo` only when the station sent an idToken and a decision exists. */
 export function fromTransactionEventStartedDecision(d: TransactionEventStartedDecision, sentIdToken: boolean): TransactionEventResponse201 {
-  return sentIdToken && d.authorizationStatus !== null ? { idTokenInfo: { status: d.authorizationStatus } } : {};
+  return sentIdToken && d.authorizationStatus !== null
+    ? { idTokenInfo: { status: d.authorizationStatus, ...groupIdTokenOf(d.driverGroupToken) } }
+    : {};
 }

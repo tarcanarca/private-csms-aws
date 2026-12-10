@@ -3,6 +3,8 @@ import {
   assertSupportedAction,
   assertValidResponsePayload,
   ErrorCode,
+  fromAuthorizeDecision,
+  fromTransactionEventStartedDecision,
   OcppCallError,
   validateRequestPayload,
   type SupportedAction,
@@ -123,5 +125,29 @@ describe('StatusNotification and MeterValues (2.0.1)', () => {
     expect(req('StatusNotification', { timestamp: '2026-12-04T10:00:00Z', connectorStatus: 'Occupied', connectorId: 1 })).toBe(
       ErrorCode.OccurrenceConstraintViolation,
     );
+  });
+});
+
+describe('driver group token as groupIdToken (ADR 0009 D6, D8)', () => {
+  const token = '4A6B8C7D8E9F0A1B2C3D';
+  const group = { idToken: token, type: 'Central' };
+  it('Authorize answers carry it in idTokenInfo, as a Central token, and the answer is valid', () => {
+    const answer = fromAuthorizeDecision({ status: 'Accepted', driverGroupToken: token });
+    expect(answer).toEqual({ idTokenInfo: { status: 'Accepted', groupIdToken: group } });
+    expect(res('Authorize', answer)).toBeUndefined();
+    expect(fromAuthorizeDecision({ status: 'Accepted' })).toEqual({ idTokenInfo: { status: 'Accepted' } });
+    expect(fromAuthorizeDecision({ status: 'Invalid' })).toEqual({ idTokenInfo: { status: 'Invalid' } });
+  });
+  it('TransactionEvent Started answers carry it only when the station sent an idToken and a decision exists', () => {
+    const answer = fromTransactionEventStartedDecision({ authorizationStatus: 'Accepted', driverGroupToken: token }, true);
+    expect(answer).toEqual({ idTokenInfo: { status: 'Accepted', groupIdToken: group } });
+    expect(res('TransactionEvent', answer)).toBeUndefined();
+    expect(fromTransactionEventStartedDecision({ authorizationStatus: 'Accepted', driverGroupToken: token }, false)).toEqual({});
+    expect(fromTransactionEventStartedDecision({ authorizationStatus: null }, true)).toEqual({});
+    expect(fromTransactionEventStartedDecision({ authorizationStatus: 'Invalid' }, true)).toEqual({ idTokenInfo: { status: 'Invalid' } });
+  });
+  it('the response schema still rejects a group token that is too long or has no type', () => {
+    expect(res('Authorize', { idTokenInfo: { status: 'Accepted', groupIdToken: { idToken: 'x'.repeat(37), type: 'Central' } } })).toBe(ErrorCode.InternalError);
+    expect(res('Authorize', { idTokenInfo: { status: 'Accepted', groupIdToken: { idToken: token } } })).toBe(ErrorCode.InternalError);
   });
 });

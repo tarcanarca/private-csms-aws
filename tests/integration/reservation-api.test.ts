@@ -236,8 +236,9 @@ describe('operator reservation API (ADR 0009)', () => {
       await refused(await station({ slots: [] }), d, 409, 'reservation_no_inventory');
       await refused(await station({ slots: [[1, 'Faulted'], [2, 'Unavailable']] }), d, 409, 'reservation_no_capacity');
     });
-    it('an OCPP 2.0.1 station is 409 reservation_protocol_unavailable until its group token is supported', async () => {
-      await refused(await station({ protocol: '2.0.1', slots: [[1, 'Available']] }), await driver(), 409, 'reservation_protocol_unavailable');
+    it('an OCPP 2.0.1 station that never answered the NonEvseSpecific variable stays capability unknown', async () => {
+      await refused(await station({ protocol: '2.0.1', slots: [[1, 'Available']], capability: 'Unknown' }), await driver(), 409, 'reservation_capability_unknown');
+      await refused(await station({ protocol: '2.0.1', slots: [[1, 'Available']], capability: 'Supported', enabled: false }), await driver(), 409, 'reservation_not_supported');
     });
     it('a station that never booted is refused as capability unknown, not as a server error', async () => {
       await refused(await station({ protocol: null, slots: [], capability: 'none' }), await driver(), 409, 'reservation_capability_unknown');
@@ -318,6 +319,69 @@ describe('operator reservation API (ADR 0009)', () => {
       expect(ids.size).toBe(1);
       expect(await reservationsAt(s)).toBe(1);
       expect(await commandsAt(s)).toBe(1);
+    });
+  });
+
+  describe('OCPP 2.0.1 stations (ADR 0009 D3, D8)', () => {
+    const evseAt = (stationId: string, evseId: number, connectorId: number, status = 'Available') =>
+      db.pool.query('INSERT INTO station.evse_connector (station_id, evse_id, connector_id, status, status_at) VALUES ($1, $2, $3, $4, now())', [stationId, evseId, connectorId, status]);
+
+    it('reserves by EVSE: two connectors on one EVSE are one slot, a second EVSE makes room', async () => {
+      const s = await station({ protocol: '2.0.1', slots: [[1, 'Available']], enabled: true });
+      await evseAt(s, 1, 2); // a second connector on EVSE 1
+      const [a, b, c] = [await driver(), await driver(), await driver()];
+      const first = await reserve(s, { driverId: a.id, expiresAt: inFuture() });
+      expect(first.status).toBe(201);
+      const second = await reserve(s, { driverId: b.id, expiresAt: inFuture() });
+      expect(second.status).toBe(409);
+      expect((await body(second)).error?.code).toBe('reservation_no_capacity');
+      await evseAt(s, 2, 1);
+      expect((await reserve(s, { driverId: b.id, expiresAt: inFuture() })).status).toBe(201);
+      expect((await reserve(s, { driverId: c.id, expiresAt: inFuture() })).status).toBe(409);
+      expect(await commandsAt(s)).toBe(2);
+      const status = (await (await operatorCall('GET', `/api/v1/stations/${s}/reservation-capacity`)).json()) as { capacity: { usable: number; reserved: number } };
+      expect(status.capacity).toMatchObject({ usable: 2, reserved: 2 });
+    });
+
+    it('an EVSE that is faulted on every connector is no slot, and EVSE 0 is the station, not a slot', async () => {
+      const s = await station({ protocol: '2.0.1', slots: [[1, 'Faulted']], enabled: true });
+      await evseAt(s, 0, 1);
+      const res = await reserve(s, { driverId: (await driver()).id, expiresAt: inFuture() });
+      expect(res.status).toBe(409);
+      expect((await body(res)).error?.code).toBe('reservation_no_capacity');
+    });
+
+    const authorize201 = async (stationId: string, idTag: string, idTokenType: string) => {
+      const res = await internal('POST', '/internal/ocpp/authorize', { stationId, ocppVersion: '2.0.1', connectionId: randomUUID(), ocppMessageId: randomUUID(), idTag, idTokenType });
+      expect(res.status).toBe(200);
+      return (await res.json()) as { status: string; driverGroupToken?: string };
+    };
+    const started201 = async (stationId: string, idToken: { idToken: string; type: string } | undefined) => {
+      const res = await internal('POST', '/internal/ocpp/transaction-event', {
+        stationId, ocppVersion: '2.0.1', connectionId: randomUUID(), ocppMessageId: randomUUID(), receivedAt: new Date().toISOString(),
+        eventType: 'Started', transactionId: `tx-${randomUUID().slice(0, 8)}`, seqNo: 0, timestamp: new Date().toISOString(), triggerReason: 'Authorized',
+        evseId: 1, connectorId: 1, ...(idToken && { idToken }),
+      });
+      expect(res.status).toBe(200);
+      return (await res.json()) as { authorizationStatus: string | null; driverGroupToken?: string };
+    };
+
+    it('returns the driver group token in Authorize and in TransactionEvent Started, for an RFID-like token only', async () => {
+      const s = await station({ protocol: '2.0.1', slots: [[1, 'Available']], enabled: true });
+      const holder = await driver();
+      const idTag = `T${randomUUID().replace(/-/g, '').slice(0, 15).toUpperCase()}`;
+      expect((await operatorCall('POST', `/api/v1/drivers/${holder.id}/tags`, { idTag })).status).toBe(201);
+      expect(await authorize201(s, idTag, 'ISO14443')).toEqual({ status: 'Accepted' }); // no reservation yet
+      expect((await reserve(s, { driverId: holder.id, expiresAt: inFuture() })).status).toBe(201);
+
+      expect(await authorize201(s, idTag, 'ISO14443')).toEqual({ status: 'Accepted', driverGroupToken: holder.token });
+      expect(await authorize201(s, idTag.toLowerCase(), 'ISO15693')).toEqual({ status: 'Accepted', driverGroupToken: holder.token });
+      expect(await authorize201(s, idTag, 'KeyCode')).toEqual({ status: 'Invalid' }); // not looked up, so no token
+      expect(await authorize201(s, 'UNKNOWN-TAG', 'ISO14443')).toEqual({ status: 'Invalid' });
+      expect(await authorize201(await station({ protocol: '2.0.1', slots: [[1, 'Available']], enabled: true }), idTag, 'ISO14443')).toEqual({ status: 'Accepted' });
+
+      expect(await started201(s, { idToken: idTag, type: 'ISO14443' })).toEqual({ authorizationStatus: 'Accepted', driverGroupToken: holder.token });
+      expect(await started201(s, undefined)).toEqual({ authorizationStatus: null }); // no idToken, no driver: nothing to match here
     });
   });
 
