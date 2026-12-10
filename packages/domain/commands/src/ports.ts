@@ -1,5 +1,5 @@
 /** Repository port for the command module (rule P1, ADR 0003, ADR 0008). */
-import type { CommandAttemptOutcome, CommandOutcomeKind, CommandState, CommandType, OcppVersion } from '@csms/contracts';
+import type { ClaimedReservation, CommandAttemptOutcome, CommandOutcomeKind, CommandState, CommandType, OcppVersion } from '@csms/contracts';
 
 export interface StoredCommand {
   id: string;
@@ -21,6 +21,8 @@ export interface StoredCommand {
   dispatchedAt: string | null;
   /** Session that satisfied a RemoteStart. */
   matchedSessionId: string | null;
+  /** The reservation a ReserveNow or CancelReservation belongs to (ADR 0009). Null for remote start and stop. */
+  reservationId: string | null;
   /** Optimistic lock (L2). */
   rowVersion: number;
   createdAt: string;
@@ -55,6 +57,8 @@ export interface NewCommand {
   /** Kept until the command is claimed (the claim returns it once and scrubs it) or terminal. Never logged or published. */
   dispatchPayload: Record<string, unknown>;
   expiresAt: string;
+  /** ReserveNow and CancelReservation only. Optional so remote start and stop callers stay as they are. */
+  reservationId?: string | null;
 }
 
 export interface ClaimInput {
@@ -65,7 +69,7 @@ export interface ClaimInput {
 }
 
 export type ClaimResult =
-  | { kind: 'claimed'; command: StoredCommand; attemptId: string; dispatchPayload: Record<string, unknown> }
+  | { kind: 'claimed'; command: StoredCommand; attemptId: string; dispatchPayload: Record<string, unknown>; reservation: ClaimedReservation | null }
   | { kind: 'fenced' }
   | { kind: 'not_claimable' };
 

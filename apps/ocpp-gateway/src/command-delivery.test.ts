@@ -17,7 +17,7 @@ const NOW = new Date('2030-01-01T00:00:00.000Z');
 
 const startCmd = (o: Partial<ClaimedCommand> = {}): ClaimedCommand => ({
   commandId: COMMAND, attemptId: ATTEMPT, stationId: 'CS-1', commandType: 'RemoteStart', connectorId: 1, evseId: null,
-  transactionId: null, idTag: RAW_TAG, remoteStartId: 5, ...o,
+  transactionId: null, idTag: RAW_TAG, remoteStartId: 5, reservation: null, ...o,
 });
 
 function setup(opts: { protocol?: Subprotocol; epoch?: number | null; claim?: () => Promise<ClaimResult>; publish?: InboundPublisher['publish']; open?: boolean; timeoutMs?: number } = {}) {

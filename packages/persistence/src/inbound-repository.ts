@@ -13,6 +13,7 @@ import { commandTx } from './command-repository.js';
 import { withTransaction, type Pool, type Queryable } from './db.js';
 import { insertMeterSamples } from './meter-samples.js';
 import { appendOutbox } from './session-repository.js';
+import { applyReservationOperationResult } from './reservation-outcome.js';
 import { transactionEventTx } from './transaction-event-repository.js';
 
 function inboundTx(q: Queryable): InboundTx {
@@ -23,6 +24,19 @@ function inboundTx(q: Queryable): InboundTx {
       const r = await commands.applyOutcome(input);
       // The repository scrubs on every terminal transition; this covers an outcome arriving at an already terminal command.
       if (r.command && isTerminal(r.command.state)) await commands.scrubPayload(r.command.id);
+      // A reservation operation also settles its reservation, in this transaction, and only the first time this attempt is
+      // answered: a duplicate or late delivery is evidence on the attempt and never touches the reservation (ADR 0009 D11, D12).
+      const operation = r.command?.commandType;
+      if (r.command?.reservationId && r.attemptUpdated && (operation === 'ReserveNow' || operation === 'CancelReservation')) {
+        const detail = input.responsePayload?.['detail'];
+        await applyReservationOperationResult(q, {
+          reservationId: r.command.reservationId,
+          operation,
+          outcome: input.outcome,
+          detail: typeof detail === 'string' ? detail : null,
+          now: input.respondedAt,
+        });
+      }
       return { found: r.command !== null, attemptUpdated: r.attemptUpdated };
     },
     async applyEvseConnectorStatus(u) {

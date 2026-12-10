@@ -157,7 +157,7 @@ describe('Remote commands in Control (ADR 0008)', () => {
 
   it('an outcome for an unknown command or attempt is no_transaction', async () => {
     const s = await station();
-    const ghost: ClaimedCommand = { commandId: randomUUID(), attemptId: randomUUID(), stationId: s.stationId, commandType: 'RemoteStart', connectorId: null, evseId: null, transactionId: null, idTag: null, remoteStartId: null };
+    const ghost: ClaimedCommand = { commandId: randomUUID(), attemptId: randomUUID(), stationId: s.stationId, commandType: 'RemoteStart', connectorId: null, evseId: null, transactionId: null, idTag: null, remoteStartId: null, reservation: null };
     expect(await outcome(ghost, 'Accepted', s)).toBe('no_transaction');
     const { command } = await commands.createRemoteStart(s.stationId, `k-${randomUUID()}`, { idTag: RAW_TAG });
     expect(await outcome({ ...ghost, commandId: command.id }, 'Accepted', s)).toBe('no_transaction');

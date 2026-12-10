@@ -64,3 +64,33 @@ export function applyStaleDispatch(state: CommandState): Transition {
 export function applyMatchWindowElapsed(state: CommandState): Transition {
   return state === 'Acknowledged' || state === 'Indeterminate' ? 'Failed' : NO_CHANGE;
 }
+
+/**
+ * Result of a ReserveNow or CancelReservation CALL (ADR 0009 D12). The charger's answer ends the command: there is no
+ * charger observation to wait for, so `Accepted` is `Completed` and not `Acknowledged`, and the unmatched-observation
+ * sweep has nothing to fail.
+ * - Accepted: Completed. Rejected (any refusal status): Rejected. CALLERROR or not written: Failed.
+ * - Timeout, connection lost or an invalid response: Indeterminate. A late `Accepted` or `Rejected` settles it.
+ * Every other combination changes nothing: the outcome is only evidence on the attempt (a duplicate or reordered one).
+ */
+export function applyReservationOutcome(state: CommandState, outcome: CommandOutcomeKind): Transition {
+  if (state === 'Dispatched') {
+    switch (outcome) {
+      case 'Accepted':
+        return 'Completed';
+      case 'Rejected':
+        return 'Rejected';
+      case 'CallError':
+        return 'Failed';
+      case 'Timeout':
+      case 'ConnectionLost':
+      case 'InvalidResponse':
+        return 'Indeterminate';
+    }
+  }
+  if (state === 'Indeterminate') {
+    if (outcome === 'Accepted') return 'Completed';
+    if (outcome === 'Rejected') return 'Rejected';
+  }
+  return NO_CHANGE;
+}

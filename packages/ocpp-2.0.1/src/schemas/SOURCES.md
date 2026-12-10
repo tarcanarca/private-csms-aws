@@ -30,5 +30,10 @@ The four Request{Start,Stop}Transaction files (Phase 4, outbound) were retrieved
 | RequestStopTransactionResponse.json | 3990f1ea7a91498a82e88a3ad4bda622d5c5e5e480c49ac2cf114f666ffad39b |
 | GetVariablesRequest.json | 56a846c519d63050c2f26784cb2cb72f71faf3bf0361b03767df1466059fbe43 |
 | GetVariablesResponse.json | fc8b53526a83b896b67d1ba93056527a0ef96dd7c900acc39f830c03019d8612 |
+| ReserveNowRequest.json | 965aad52b43b573ee118508f4436e8724c1ae47d5fc7c8c792d0cb15561bb0bb |
+| ReserveNowResponse.json | 288f730a33afddf1b869c05dfc293561c2564c617c369bd6d6ab15696067d5b4 |
+| CancelReservationRequest.json | fa6400ce97db842ff058329c3392bed3fc965019067d45bee328fc11fce395c7 |
+| CancelReservationResponse.json | 67be75f9d3d5d55e45365e2bdea870678311fca2d4ed6a9b89d8b248af9eab81 |
+The ReserveNow and CancelReservation files (Phase 5, outbound) were retrieved from the same source on 2026-12-10. Method check: the same download of `HeartbeatRequest.json` reproduces the recorded hash above.
 The GetVariables files (Phase 5, outbound capability probe) were retrieved from the same source on 2026-12-08. Method check: the same download of `HeartbeatRequest.json` reproduces the recorded hash above.
 `tests/protocol/schema-provenance.test.ts` fails if a hash changes.

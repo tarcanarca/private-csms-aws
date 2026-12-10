@@ -263,8 +263,21 @@ export const EvseMeterValuesEventSchema = z.object({
 export type EvseMeterValuesEvent = z.infer<typeof EvseMeterValuesEventSchema>;
 
 // ---------- Outbound commands (ADR 0008) ----------
-export const CommandTypeSchema = z.enum(['RemoteStart', 'RemoteStop']);
+export const CommandTypeSchema = z.enum(['RemoteStart', 'RemoteStop', 'ReserveNow', 'CancelReservation']);
 export type CommandType = z.infer<typeof CommandTypeSchema>;
+/** Commands that carry a reservation (Phase 5, ADR 0009). They end on the charger's answer, not on a later observation. */
+export const RESERVATION_COMMAND_TYPES = ['ReserveNow', 'CancelReservation'] as const satisfies readonly CommandType[];
+export function isReservationCommandType(t: CommandType): t is (typeof RESERVATION_COMMAND_TYPES)[number] {
+  return (RESERVATION_COMMAND_TYPES as readonly string[]).includes(t);
+}
+/**
+ * What the charger last said about a reservation operation, as a fixed word: the five `ReserveNow` statuses, the call-level
+ * failures, and `Accepted` for a cancellation. Never text from the charger (ADR 0009 D12).
+ */
+export const ReservationChargerStatusSchema = z.enum([
+  'Accepted', 'Faulted', 'Occupied', 'Rejected', 'Unavailable', 'CallError', 'Timeout', 'ConnectionLost', 'InvalidResponse',
+]);
+export type ReservationChargerStatus = z.infer<typeof ReservationChargerStatusSchema>;
 export const CommandStateSchema = z.enum([
   'Queued', 'Dispatched', 'Acknowledged', 'Indeterminate', 'Completed', 'Rejected', 'Failed', 'Expired',
 ]);
@@ -340,6 +353,17 @@ export const ClaimCommandRequestSchema = z.object({
   ocppMessageId: z.string().min(1).max(36),
 });
 export type ClaimCommandRequest = z.infer<typeof ClaimCommandRequestSchema>;
+/**
+ * What a gateway needs to send `ReserveNow` or `CancelReservation` (ADR 0009 D8). Returned only by the fenced claim: it is
+ * never in the outbox, the queue, Redis or the outcome. The group token is pseudonymous; never log it.
+ */
+export const ClaimedReservationSchema = z.object({
+  /** The integer the station knows the reservation by. */
+  wireReservationId: z.number().int().min(1),
+  driverGroupToken: z.string().regex(/^[0-9A-F]{20}$/),
+  expiresAt: z.string().datetime(),
+});
+export type ClaimedReservation = z.infer<typeof ClaimedReservationSchema>;
 /** Canonical command handed to the owning gateway. Carries the raw idTag; never log it. */
 export const ClaimedCommandSchema = z.object({
   commandId: z.string().uuid(),
@@ -354,6 +378,8 @@ export const ClaimedCommandSchema = z.object({
   idTag: IdTagSchema.nullable(),
   /** 2.0.1 RequestStartTransaction `remoteStartId`. */
   remoteStartId: z.number().int().nullable(),
+  /** ReserveNow and CancelReservation only. A gateway from before Phase 5 never sees it (Control answers old claims the same way). */
+  reservation: ClaimedReservationSchema.nullable().default(null),
 });
 export type ClaimedCommand = z.infer<typeof ClaimedCommandSchema>;
 /** Gateway -> Control 409 codes: `fenced` (stale epoch or connection), `not_claimable` (not Queued or expired). */
@@ -386,7 +412,10 @@ export const CommandOutcomeEventSchema = z.object({
   commandId: z.string().uuid(),
   attemptId: z.string().uuid(),
   outcome: CommandOutcomeKindSchema,
-  /** CALLERROR code or validation message. Never contains an idTag. */
+  /**
+   * CALLERROR code or validation message. Never contains an idTag. For a refused `ReserveNow` it is the station's status
+   * word (Faulted, Occupied, Rejected or Unavailable), taken from a fixed list.
+   */
   detail: z.string().max(500).optional(),
   /** Gateway clock when the outcome was observed. */
   observedAt: z.string().datetime(),

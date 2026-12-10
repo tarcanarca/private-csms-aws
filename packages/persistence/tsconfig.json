@@ -27,6 +27,9 @@
     },
     {
       "path": "../domain/commands"
+    },
+    {
+      "path": "../domain/reservations"
     }
   ]
 }

@@ -40,14 +40,24 @@ const PROTOCOLS = {
     actionFor: ocpp16.actionFor,
     toPayload: ocpp16.toOutboundPayload,
     serializeCall: ocpp16.serializeCall,
-    parseResponse: { RemoteStart: ocpp16.parseRemoteStartResponse, RemoteStop: ocpp16.parseRemoteStopResponse },
+    parseResponse: {
+      RemoteStart: ocpp16.parseRemoteStartResponse,
+      RemoteStop: ocpp16.parseRemoteStopResponse,
+      ReserveNow: ocpp16.parseReserveNowResponse,
+      CancelReservation: ocpp16.parseCancelReservationResponse,
+    },
   },
   'ocpp2.0.1': {
     ocppVersion: '2.0.1',
     actionFor: ocpp201.actionFor,
     toPayload: ocpp201.toOutboundPayload,
     serializeCall: ocpp201.serializeCall,
-    parseResponse: { RemoteStart: ocpp201.parseRemoteStartResponse, RemoteStop: ocpp201.parseRemoteStopResponse },
+    parseResponse: {
+      RemoteStart: ocpp201.parseRemoteStartResponse,
+      RemoteStop: ocpp201.parseRemoteStopResponse,
+      ReserveNow: ocpp201.parseReserveNowResponse,
+      CancelReservation: ocpp201.parseCancelReservationResponse,
+    },
   },
 } as const satisfies Record<Subprotocol, unknown>;
 
@@ -60,7 +70,7 @@ const CALL_ERROR_CODE = /^[A-Za-z]{1,40}$/;
  * - A command is sent at most once. Nothing here resends after a timeout, a lost socket or an error.
  * - Nothing is sent unless Control's fenced claim succeeded with this connection's epoch.
  * - The raw idTag exists only inside the claimed command and the CALL frame. It is never logged, put in an error,
- *   or put in the outcome envelope.
+ *   or put in the outcome envelope. The same holds for the driver group token of a reservation.
  * - Every claimed command ends in exactly one published outcome, unless the publish itself keeps failing; then the
  *   stale-dispatch sweep in Control moves the command from Dispatched to Indeterminate.
  *
@@ -238,7 +248,9 @@ function mapOutcome(
       return { outcome: 'CallError', detail: CALL_ERROR_CODE.test(r.code) ? r.code : 'Unknown' };
     case 'result': {
       const parsed = parsers[commandType](r.payload);
-      return parsed.ok ? { outcome: parsed.status } : { outcome: 'InvalidResponse', detail: 'schema_violation' };
+      // A refused ReserveNow carries the station's status word (Faulted, Occupied, ...) from a fixed list.
+      if (!parsed.ok) return { outcome: 'InvalidResponse', detail: 'schema_violation' };
+      return parsed.detail === undefined ? { outcome: parsed.status } : { outcome: parsed.status, detail: parsed.detail };
     }
   }
 }

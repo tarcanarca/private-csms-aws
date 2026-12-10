@@ -9,3 +9,5 @@ export * from './session-read-repository.js';
 export * from './transaction-event-repository.js';
 export * from './command-repository.js';
 export * from './station-capability-repository.js';
+export * from './reservation-repository.js';
+export * from './reservation-outcome.js';

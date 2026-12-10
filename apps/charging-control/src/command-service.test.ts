@@ -30,7 +30,7 @@ class FakeCommands implements CommandRepository {
           id: `00000000-0000-4000-8000-${String(this.rows.length + 1).padStart(12, '0')}`,
           requestIdempotencyKey: c.requestIdempotencyKey, stationId: c.stationId, commandType: c.commandType,
           connectorId: c.connectorId, evseId: c.evseId, sessionId: c.sessionId, remoteStartId: c.commandType === 'RemoteStart' ? 7 : null,
-          idTagHash: c.idTagHash, idTagHint: c.idTagHint, state: 'Queued' as const, expiresAt: c.expiresAt, dispatchedAt: null, matchedSessionId: null,
+          idTagHash: c.idTagHash, idTagHint: c.idTagHint, state: 'Queued' as const, expiresAt: c.expiresAt, dispatchedAt: null, matchedSessionId: null, reservationId: null,
           rowVersion: 1, createdAt: now, updatedAt: now, payload: c.dispatchPayload,
         };
         this.rows.push(row);
