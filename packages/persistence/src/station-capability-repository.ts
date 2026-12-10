@@ -1,6 +1,6 @@
 import type { OcppVersion, ProbeFailure, ReservationCapabilityReport, ReservationCapabilityResult, ReservationCapabilityView, ReservationSupport } from '@csms/contracts';
 import type { CapacityFacts, StationCapabilityRepository } from '@csms/domain-stations';
-import { withTransaction, type Pool } from './db.js';
+import { withTransaction, type Pool, type Queryable } from './db.js';
 
 interface CapabilityRow {
   support: ReservationSupport;
@@ -86,74 +86,84 @@ export class PgStationCapabilityRepository implements StationCapabilityRepositor
     });
   }
 
-  async getReservationCapability(stationId: string): Promise<ReservationCapabilityView> {
-    const { rows } = await this.pool.query<CapabilityRow>(
-      `SELECT support, enabled, ocpp_version, evidence, observed_at, last_probe_at, last_probe_outcome, last_probe_failure
-         FROM station.reservation_capability WHERE station_id = $1`,
-      [stationId],
-    );
-    const r = rows[0];
-    if (!r) return NEVER_PROBED;
-    return {
-      support: r.support,
-      enabled: r.enabled,
-      ocppVersion: r.ocpp_version,
-      observedAt: r.observed_at?.toISOString() ?? null,
-      evidence: r.evidence,
-      lastProbeAt: r.last_probe_at.toISOString(),
-      lastProbeOutcome: r.last_probe_outcome,
-      lastProbeFailure: r.last_probe_failure,
-    };
+  getReservationCapability(stationId: string): Promise<ReservationCapabilityView> {
+    return readReservationCapability(this.pool, stationId);
   }
 
-  async getCapacityFacts(stationId: string): Promise<CapacityFacts | null> {
-    const station = await this.pool.query<{ protocol_version: OcppVersion | null }>(
-      'SELECT protocol_version FROM station.station WHERE station_id = $1',
+  getCapacityFacts(stationId: string): Promise<CapacityFacts | null> {
+    return readCapacityFacts(this.pool, stationId);
+  }
+}
+
+/**
+ * The station's current reservation capability: the last successful observation, however old. Takes a pool or a
+ * transaction, so the admission transaction reads it under the station lock.
+ */
+export async function readReservationCapability(q: Queryable, stationId: string): Promise<ReservationCapabilityView> {
+  const { rows } = await q.query<CapabilityRow>(
+    `SELECT support, enabled, ocpp_version, evidence, observed_at, last_probe_at, last_probe_outcome, last_probe_failure
+       FROM station.reservation_capability WHERE station_id = $1`,
+    [stationId],
+  );
+  const r = rows[0];
+  if (!r) return NEVER_PROBED;
+  return {
+    support: r.support,
+    enabled: r.enabled,
+    ocppVersion: r.ocpp_version,
+    observedAt: r.observed_at?.toISOString() ?? null,
+    evidence: r.evidence,
+    lastProbeAt: r.last_probe_at.toISOString(),
+    lastProbeOutcome: r.last_probe_outcome,
+    lastProbeFailure: r.last_probe_failure,
+  };
+}
+
+/** Connector or EVSE inventory, statuses and occupied slots of a station. Null for an unknown station. */
+export async function readCapacityFacts(q: Queryable, stationId: string): Promise<CapacityFacts | null> {
+  const station = await q.query<{ protocol_version: OcppVersion | null }>(
+    'SELECT protocol_version FROM station.station WHERE station_id = $1',
+    [stationId],
+  );
+  if (!station.rows[0]) return null;
+  const protocolVersion = station.rows[0].protocol_version;
+  const empty: CapacityFacts = { protocolVersion, connectors: [], evseConnectors: [], occupiedSlotIds: [], observedAt: null };
+  if (protocolVersion === null) return empty;
+
+  // One protocol per station: the version of its last accepted boot decides which inventory counts.
+  // Sequential, not Promise.all: a transaction connection runs one statement at a time.
+  if (protocolVersion === '1.6') {
+    const c = await q.query<{ connector_id: number; status: string | null; status_at: Date | null }>(
+      'SELECT connector_id, status, status_at FROM station.connector WHERE station_id = $1 ORDER BY connector_id',
       [stationId],
     );
-    if (!station.rows[0]) return null;
-    const protocolVersion = station.rows[0].protocol_version;
-    const empty: CapacityFacts = { protocolVersion, connectors: [], evseConnectors: [], occupiedSlotIds: [], observedAt: null };
-    if (protocolVersion === null) return empty;
-
-    // One protocol per station: the version of its last accepted boot decides which inventory counts.
-    if (protocolVersion === '1.6') {
-      const [c, s] = await Promise.all([
-        this.pool.query<{ connector_id: number; status: string | null; status_at: Date | null }>(
-          'SELECT connector_id, status, status_at FROM station.connector WHERE station_id = $1 ORDER BY connector_id',
-          [stationId],
-        ),
-        this.pool.query<{ slot: number }>(
-          `SELECT DISTINCT connector_id AS slot FROM session.charging_session
-            WHERE station_id = $1 AND state = 'Active' AND ocpp_version = '1.6' AND connector_id IS NOT NULL`,
-          [stationId],
-        ),
-      ]);
-      return {
-        ...empty,
-        connectors: c.rows.map((r) => ({ connectorId: r.connector_id, status: r.status })),
-        occupiedSlotIds: s.rows.map((r) => r.slot),
-        observedAt: latest(c.rows.map((r) => r.status_at)),
-      };
-    }
-    const [c, s] = await Promise.all([
-      this.pool.query<{ evse_id: number; connector_id: number; status: string | null; status_at: Date | null }>(
-        'SELECT evse_id, connector_id, status, status_at FROM station.evse_connector WHERE station_id = $1 ORDER BY evse_id, connector_id',
-        [stationId],
-      ),
-      this.pool.query<{ slot: number }>(
-        `SELECT DISTINCT evse_id AS slot FROM session.charging_session
-          WHERE station_id = $1 AND state = 'Active' AND ocpp_version = '2.0.1' AND evse_id IS NOT NULL`,
-        [stationId],
-      ),
-    ]);
+    const s = await q.query<{ slot: number }>(
+      `SELECT DISTINCT connector_id AS slot FROM session.charging_session
+        WHERE station_id = $1 AND state = 'Active' AND ocpp_version = '1.6' AND connector_id IS NOT NULL`,
+      [stationId],
+    );
     return {
       ...empty,
-      evseConnectors: c.rows.map((r) => ({ evseId: r.evse_id, connectorId: r.connector_id, status: r.status })),
+      connectors: c.rows.map((r) => ({ connectorId: r.connector_id, status: r.status })),
       occupiedSlotIds: s.rows.map((r) => r.slot),
       observedAt: latest(c.rows.map((r) => r.status_at)),
     };
   }
+  const c = await q.query<{ evse_id: number; connector_id: number; status: string | null; status_at: Date | null }>(
+    'SELECT evse_id, connector_id, status, status_at FROM station.evse_connector WHERE station_id = $1 ORDER BY evse_id, connector_id',
+    [stationId],
+  );
+  const s = await q.query<{ slot: number }>(
+    `SELECT DISTINCT evse_id AS slot FROM session.charging_session
+      WHERE station_id = $1 AND state = 'Active' AND ocpp_version = '2.0.1' AND evse_id IS NOT NULL`,
+    [stationId],
+  );
+  return {
+    ...empty,
+    evseConnectors: c.rows.map((r) => ({ evseId: r.evse_id, connectorId: r.connector_id, status: r.status })),
+    occupiedSlotIds: s.rows.map((r) => r.slot),
+    observedAt: latest(c.rows.map((r) => r.status_at)),
+  };
 }
 
 function latest(times: Array<Date | null>): string | null {

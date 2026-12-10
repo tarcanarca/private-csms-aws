@@ -12,13 +12,15 @@ import {
   type AuthorizationEvidenceRepository,
   type IdTagHasher,
 } from '@csms/domain-access';
-import { DEFAULT_RESERVATION_TIMINGS } from '@csms/domain-reservations';
+import { DEFAULT_RESERVATION_TIMINGS, isConsumable, type ReservationRepository } from '@csms/domain-reservations';
 
 export interface AccessServiceOptions {
   /** Without it, Authorize stays a pure read and remembers nothing. */
   evidence?: AuthorizationEvidenceRepository;
   /** How long a successful Authorize stays usable as evidence (ADR 0009 D7). */
   evidenceWindowMs?: number;
+  /** Without it no decision carries a driver group token (ADR 0009 D6). */
+  reservations?: ReservationRepository;
   clock?: () => Date;
 }
 
@@ -31,6 +33,7 @@ export interface TagDriver {
 /** Drivers, tags and authorization. Raw tags are hashed on entry and never stored, logged or returned. */
 export class AccessService {
   private readonly evidence: AuthorizationEvidenceRepository | undefined;
+  private readonly reservations: ReservationRepository | undefined;
   private readonly evidenceWindowMs: number;
   private readonly clock: () => Date;
 
@@ -40,6 +43,7 @@ export class AccessService {
     opts: AccessServiceOptions = {},
   ) {
     this.evidence = opts.evidence;
+    this.reservations = opts.reservations;
     this.evidenceWindowMs = opts.evidenceWindowMs ?? DEFAULT_RESERVATION_TIMINGS.authorizationCorrelationMs;
     this.clock = opts.clock ?? (() => new Date());
   }
@@ -82,7 +86,22 @@ export class AccessService {
         expiresAt: new Date(now.getTime() + this.evidenceWindowMs).toISOString(),
       });
     }
-    return { status };
+    // The group token tells the charger which reservation this tag belongs to (ADR 0009 D6). Never for a refused tag.
+    const driverGroupToken = status === 'Accepted' && tag !== null
+      ? await this.groupTokenFor(req.stationId, { id: tag.driverId, groupToken: tag.driverGroupToken })
+      : undefined;
+    return { status, ...(driverGroupToken !== undefined && { driverGroupToken }) };
+  }
+
+  /**
+   * The driver's group token when the driver has a reservation at this station that a session can still use (ADR 0009 D6),
+   * otherwise undefined. A tag without a reservation is authorized exactly as before and gets no token.
+   */
+  async groupTokenFor(stationId: string, driver: TagDriver): Promise<string | undefined> {
+    if (!this.reservations) return undefined;
+    const open = await this.reservations.withTransaction((tx) => tx.listOpenForDriver(driver.id));
+    const now = this.clock();
+    return open.some((r) => r.stationId === stationId && isConsumable(r.state, now, new Date(r.expiresAt))) ? driver.groupToken : undefined;
   }
 
   /** The connection closed: its authorizations can no longer be used as evidence. */

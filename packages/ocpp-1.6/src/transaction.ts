@@ -42,5 +42,8 @@ export function toCanonicalStartTransaction(
 }
 
 export function fromStartTransactionDecision(d: StartTransactionDecision): StartTransactionResponse16 {
-  return { transactionId: d.transactionId, idTagInfo: { status: d.authorizationStatus } };
+  return {
+    transactionId: d.transactionId,
+    idTagInfo: { status: d.authorizationStatus, ...(d.driverGroupToken !== undefined && { parentIdTag: d.driverGroupToken }) },
+  };
 }

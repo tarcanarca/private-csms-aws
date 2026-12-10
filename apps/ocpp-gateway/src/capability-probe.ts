@@ -17,6 +17,11 @@ export interface ReservationProbeOptions {
   newMessageId?: () => string;
   /** Shared with CommandDelivery so a probe and a remote command never overlap on one station. */
   calls?: OutboundCalls;
+  /**
+   * Called after Control recorded an observed result. Work that waited for the probe is offered again here: a `ReserveNow`
+   * is not claimable until a probe succeeded on the current connection (ADR 0009 D10). Must not throw; errors are only logged.
+   */
+  onObserved?: (stationId: string, connectionId: string) => Promise<unknown>;
 }
 
 const PROTOCOLS = {
@@ -69,6 +74,11 @@ export class ReservationCapabilityProbe {
       if (!report) return;
       const result = await this.reporter.reportReservationCapability(stationId, report);
       log.info({ outcome: report.result.outcome, applied: result.applied }, 'reservation capability reported');
+      if (report.result.outcome === 'Observed' && this.opts.onObserved) {
+        await this.opts.onObserved(stationId, connectionId).catch((err: unknown) =>
+          log.warn({ err: err instanceof Error ? err.message : String(err) }, 'work waiting for the capability probe could not be offered'),
+        );
+      }
     } catch (err) {
       log.warn({ err: err instanceof Error ? err.message : String(err) }, 'reservation capability probe failed; the next accepted boot probes again');
     }

@@ -16,6 +16,11 @@ export interface ControlConfig {
   commandTimings: CommandTimings;
   /** How long a successful OCPP 2.0.1 Authorize stays usable as evidence for a tokenless Started (ADR 0009 D7). */
   authorizationEvidenceWindowMs: number;
+  /** Creating reservations. Off by default: the producer ships after every consumer understands the operations (ADR 0009 D15). */
+  reservationsEnabled: boolean;
+  /** Bounds of the absolute expiry a reservation request may ask for (ADR 0009 D16). Deployment assumptions, not product rules. */
+  reservationExpiryMinSeconds: number;
+  reservationExpiryMaxSeconds: number;
 }
 
 function required(env: NodeJS.ProcessEnv, key: string): string {
@@ -30,6 +35,14 @@ function intFrom(env: NodeJS.ProcessEnv, key: string, fallback: number): number 
   const n = Number(raw);
   if (!Number.isInteger(n) || n < 1) throw new Error(`${key} must be a positive integer`);
   return n;
+}
+
+function boolFrom(env: NodeJS.ProcessEnv, key: string, fallback: boolean): boolean {
+  const raw = env[key];
+  if (raw === undefined || raw === '') return fallback;
+  if (raw === 'true') return true;
+  if (raw === 'false') return false;
+  throw new Error(`${key} must be true or false`);
 }
 
 export function loadConfig(env: NodeJS.ProcessEnv = process.env): ControlConfig {
@@ -48,7 +61,15 @@ export function loadConfig(env: NodeJS.ProcessEnv = process.env): ControlConfig 
     throw new Error(`COMMAND_TTL_DEFAULT_SECONDS must be from ${d.ttlMinSeconds} to ${d.ttlMaxSeconds}`);
   }
   const responseTimeoutMs = intFrom(env, 'COMMAND_RESPONSE_TIMEOUT_MS', d.responseTimeoutMs);
+  const reservationExpiryMinSeconds = intFrom(env, 'RESERVATION_EXPIRY_MIN_SECONDS', DEFAULT_RESERVATION_TIMINGS.expiryMinSeconds);
+  const reservationExpiryMaxSeconds = intFrom(env, 'RESERVATION_EXPIRY_MAX_SECONDS', DEFAULT_RESERVATION_TIMINGS.expiryMaxSeconds);
+  if (reservationExpiryMinSeconds > reservationExpiryMaxSeconds) {
+    throw new Error('RESERVATION_EXPIRY_MIN_SECONDS must not be greater than RESERVATION_EXPIRY_MAX_SECONDS');
+  }
   return {
+    reservationsEnabled: boolFrom(env, 'RESERVATIONS_ENABLED', false),
+    reservationExpiryMinSeconds,
+    reservationExpiryMaxSeconds,
     commandTimings: {
       ...d,
       ttlDefaultSeconds,

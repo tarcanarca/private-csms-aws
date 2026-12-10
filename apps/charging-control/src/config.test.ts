@@ -36,3 +36,23 @@ describe('loadConfig command timings (ADR 0008)', () => {
     expect(() => loadConfig({ ...base, COMMAND_MATCH_WINDOW_MS: 'x' })).toThrow(/COMMAND_MATCH_WINDOW_MS/);
   });
 });
+
+describe('loadConfig reservations (ADR 0009 D15, D16)', () => {
+  it('is off by default, with the default expiry bounds', () => {
+    expect(loadConfig(base)).toMatchObject({ reservationsEnabled: false, reservationExpiryMinSeconds: 300, reservationExpiryMaxSeconds: 86_400 });
+  });
+  it('reads the flag and the bounds', () => {
+    expect(loadConfig({ ...base, RESERVATIONS_ENABLED: 'true', RESERVATION_EXPIRY_MIN_SECONDS: '60', RESERVATION_EXPIRY_MAX_SECONDS: '7200' })).toMatchObject({
+      reservationsEnabled: true, reservationExpiryMinSeconds: 60, reservationExpiryMaxSeconds: 7200,
+    });
+    expect(loadConfig({ ...base, RESERVATIONS_ENABLED: 'false' }).reservationsEnabled).toBe(false);
+    expect(loadConfig({ ...base, RESERVATIONS_ENABLED: '' }).reservationsEnabled).toBe(false);
+  });
+  it('refuses anything but true or false, bounds that are not positive integers, and a minimum above the maximum', () => {
+    for (const v of ['1', 'yes', 'TRUE', 'on']) expect(() => loadConfig({ ...base, RESERVATIONS_ENABLED: v })).toThrow(/RESERVATIONS_ENABLED must be true or false/);
+    expect(() => loadConfig({ ...base, RESERVATION_EXPIRY_MIN_SECONDS: '0' })).toThrow(/RESERVATION_EXPIRY_MIN_SECONDS/);
+    expect(() => loadConfig({ ...base, RESERVATION_EXPIRY_MAX_SECONDS: 'x' })).toThrow(/RESERVATION_EXPIRY_MAX_SECONDS/);
+    expect(() => loadConfig({ ...base, RESERVATION_EXPIRY_MIN_SECONDS: '600', RESERVATION_EXPIRY_MAX_SECONDS: '300' })).toThrow(/must not be greater/);
+    expect(loadConfig({ ...base, RESERVATION_EXPIRY_MIN_SECONDS: '300', RESERVATION_EXPIRY_MAX_SECONDS: '300' }).reservationExpiryMaxSeconds).toBe(300);
+  });
+});

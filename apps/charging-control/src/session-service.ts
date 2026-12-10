@@ -67,6 +67,13 @@ export class SessionService {
       );
       return existing;
     });
-    return { transactionId: session.transactionId, authorizationStatus: session.authorizationStatus };
+    // A station that starts without a separate Authorize learns its reservation from this answer (ADR 0009 D6).
+    const driverGroupToken =
+      session.authorizationStatus === 'Accepted' && tag.driver !== null ? await this.access.groupTokenFor(req.stationId, tag.driver) : undefined;
+    return {
+      transactionId: session.transactionId,
+      authorizationStatus: session.authorizationStatus,
+      ...(driverGroupToken !== undefined && { driverGroupToken }),
+    };
   }
 }

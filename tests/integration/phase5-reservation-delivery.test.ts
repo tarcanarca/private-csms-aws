@@ -13,7 +13,10 @@ import { BOOT_PAYLOAD, operator, sqsPublisher, startControl, startCoordinator, s
 
 // Phase 5 task 4 demo (ADR 0009 D2, D8, D11, D12): a ReserveNow and a CancelReservation travel from Control through the outbox,
 // the real Coordinator, Redis, the owning gateway and a charger, and the answers settle the reservation through SQS and the
-// real Event Processor. Nothing here creates a reservation through an operator API: that is task 5.
+// real Event Processor. The reservations here are written straight to the repository, to test delivery on its own; the operator
+// API that creates them is covered by phase5-reservation-api.test.ts.
+// Since task 5 a ReserveNow is only sent on a connection whose capability probe succeeded (D10), so every connection here
+// answers the probe the gateway sends after the boot reply (`bootAndProbe`).
 const WAIT = { timeout: 15_000, interval: 50 };
 const QUIET_MS = 300;
 const BOOT_201 = { reason: 'PowerUp', chargingStation: { vendorName: 'ACME', model: 'Z2' } };
@@ -23,11 +26,17 @@ const PROTOS = [
   {
     label: '1.6', protocol: 'ocpp1.6' as const,
     boot: (c: TestCharger) => c.call('BootNotification', BOOT_PAYLOAD),
+    probeAction: 'GetConfiguration',
+    probeOk: { configurationKey: [{ key: 'SupportedFeatureProfiles', readonly: true, value: 'Core,Reservation' }, { key: 'ReserveConnectorZeroSupported', readonly: true, value: 'true' }] },
     reserve: (token: string, wireId: number, expiresAt: string) => ({ connectorId: 0, expiryDate: expiresAt, idTag: token, parentIdTag: token, reservationId: wireId }),
   },
   {
     label: '2.0.1', protocol: 'ocpp2.0.1' as const,
     boot: (c: TestCharger) => c.call('BootNotification', BOOT_201),
+    probeAction: 'GetVariables',
+    probeOk: {
+      getVariableResult: ['Available', 'Enabled', 'NonEvseSpecific'].map((v) => ({ attributeStatus: 'Accepted', component: { name: 'ReservationCtrlr' }, variable: { name: v }, attributeValue: 'true' })),
+    },
     reserve: (token: string, wireId: number, expiresAt: string) => ({ id: wireId, expiryDateTime: expiresAt, idToken: { idToken: token, type: 'Central' }, groupIdToken: { idToken: token, type: 'Central' } }),
   },
 ];
@@ -64,7 +73,7 @@ describe('Phase 5 reservation delivery: Control, outbox, Coordinator, Redis, gat
     gw = await startGateway(
       control.url,
       { gatewayInstanceId: gatewayId, commandResponseTimeoutMs: 500, leaseRenewMs: 100, leaseTtlMs: 5_000 },
-      { logger, publisher: capturing(sqsPublisher(SQS_ENDPOINT, inbound.url)), redis: { url: REDIS_URL, keyPrefix: redis.prefix } },
+      { logger, probe: true, publisher: capturing(sqsPublisher(SQS_ENDPOINT, inbound.url)), redis: { url: REDIS_URL, keyPrefix: redis.prefix } },
     );
     processor = startProcessor(SQS_ENDPOINT, inbound.url, control.url);
     coord = await startCoordinator({
@@ -127,11 +136,20 @@ describe('Phase 5 reservation delivery: Control, outbox, Coordinator, Redis, gat
     /** The reservation id the station was told: `reservationId` in 1.6, `id` in 2.0.1. */
     const wireIdOf = (payload: unknown) => (payload as Record<string, unknown>)[proto.protocol === 'ocpp1.6' ? 'reservationId' : 'id'];
 
+    /** Boots the station and answers the capability probe the gateway sends after the boot reply (ADR 0009 D10). */
+    async function bootAndProbe(charger: TestCharger) {
+      expect((await proto.boot(charger))[2]).toMatchObject({ status: 'Accepted' });
+      const probe = await charger.next();
+      expect(probe[2]).toBe(proto.probeAction);
+      charger.respond(probe[1] as string, proto.probeOk);
+    }
+    const reserveCalls = () => c.history.filter((f) => f[0] === 2 && f[2] === 'ReserveNow').length;
+
     beforeAll(async () => {
       stationId = `P5D-${proto.label.replace('.', '')}-${++n}-${randomUUID().slice(0, 4)}`;
       ({ password } = await op().createStation(stationId));
       c = await TestCharger.connect(gw.port, stationId, password, { protocols: [proto.protocol] });
-      expect((await proto.boot(c))[2]).toMatchObject({ status: 'Accepted' });
+      await bootAndProbe(c);
       await vi.waitFor(async () => expect(await leaseOwner(stationId)).toBe(gatewayId), WAIT);
     });
     afterAll(() => c?.close());
@@ -158,7 +176,7 @@ describe('Phase 5 reservation delivery: Control, outbox, Coordinator, Redis, gat
         expect(d.visible + d.inFlight).toBe(0); // the job was acknowledged once the command left Queued
       }, WAIT);
       await sleep(QUIET_MS);
-      expect(c.serverCalls()).toBe(1); // the only CALL this connection received
+      expect(reserveCalls()).toBe(1); // the only ReserveNow this connection received
     });
 
     it('a CancelReservation for that reservation reaches the same station with the wire id, and Accepted releases it', async () => {
@@ -219,7 +237,7 @@ describe('Phase 5 reservation delivery: Control, outbox, Coordinator, Redis, gat
       await sleep(QUIET_MS);
       expect(await cmdState(commandId)).toBe('Queued'); // no lease, so the job was acknowledged and the command waits
       c = await TestCharger.connect(gw.port, stationId, password, { protocols: [proto.protocol] });
-      await proto.boot(c);
+      await bootAndProbe(c);
       const frame = await expectCall('ReserveNow');
       expect(wireIdOf(frame[3])).toBe(reservation.wireReservationId);
       c.respond(frame[1] as string, { status: 'Accepted' });
@@ -227,9 +245,9 @@ describe('Phase 5 reservation delivery: Control, outbox, Coordinator, Redis, gat
       c.close();
       await c.closed;
       c = await TestCharger.connect(gw.port, stationId, password, { protocols: [proto.protocol] });
-      await proto.boot(c);
+      await bootAndProbe(c);
       await sleep(QUIET_MS * 2);
-      expect(c.serverCalls()).toBe(0); // the second reconnect delivers nothing
+      expect(reserveCalls()).toBe(0); // the second reconnect delivers nothing
     });
 
     it('does not send a ReserveNow for a reservation cancelled before it was claimed', async () => {
@@ -239,9 +257,9 @@ describe('Phase 5 reservation delivery: Control, outbox, Coordinator, Redis, gat
       const { reservation, commandId } = await reserve(stationId);
       await db.pool.query(`UPDATE operation.reservation SET lifecycle = 'Cancelled', enforcement = 'Cancelled' WHERE id = $1`, [reservation.id]);
       c = await TestCharger.connect(gw.port, stationId, password, { protocols: [proto.protocol] });
-      await proto.boot(c);
+      await bootAndProbe(c);
       await sleep(QUIET_MS * 2);
-      expect(c.serverCalls()).toBe(0);
+      expect(reserveCalls()).toBe(0);
       expect(await cmdState(commandId)).toBe('Queued');
       expect(await attempts(commandId)).toEqual([]);
     });

@@ -40,7 +40,12 @@ const delivery = new CommandDelivery(server, control, publisher, logger, {
   calls,
 });
 // The probe does not need Redis: it runs for every accepted boot (ADR 0009 D9).
-const probe = new ReservationCapabilityProbe(server, control, logger, { responseTimeoutMs: config.reservationProbeTimeoutMs, calls });
+// A ReserveNow waits for a probe on the current connection (ADR 0009 D10), so queued work is offered again once one succeeded.
+const probe = new ReservationCapabilityProbe(server, control, logger, {
+  responseTimeoutMs: config.reservationProbeTimeoutMs,
+  calls,
+  onObserved: (stationId) => delivery.deliverQueued(stationId),
+});
 hooks.onBootAccepted = (stationId, connectionId) => void probe.probe(stationId, connectionId);
 ownership?.bindDelivery(delivery);
 await ownership?.start();

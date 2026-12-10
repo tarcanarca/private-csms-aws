@@ -38,7 +38,10 @@ resent. ADR 0008 is **Accepted**. Phases 2, 3 and 4 are **deployed to
 dev**, including Redis (ElastiCache) and the Coordinator (Terraform applied 2026-12-08).
 Phase 5 (station-level reservations) is **in progress**: ADR 0009 is Proposed. The pure domain rules exist
 (`packages/domain/reservations`), every driver has a group token, a successful OCPP 2.0.1 Authorize is stored as
-evidence, and the gateway probes each accepted station for reservation support (operators read it with the slot capacity), and ReserveNow and CancelReservation can be stored and delivered to a station by the Phase 4 pipeline; no operator can create a reservation yet. Offline RFID authorization lists and
+evidence, and the gateway probes each accepted station for reservation support (operators read it with the slot capacity), and ReserveNow and CancelReservation can be stored and delivered to a station by the Phase 4 pipeline. An operator can reserve a station for a driver on OCPP 1.6 stations, also while the station is offline
+(`POST /api/v1/stations/:stationId/reservations`, off unless `RESERVATIONS_ENABLED=true`): the `ReserveNow` goes out after a
+capability probe on the current connection and the driver's RFID gets the group token as `parentIdTag`. OCPP 2.0.1
+reservations, consumption by a started session, and cancellation and expiry are not built yet. Offline RFID authorization lists and
 Driver API authentication are deferred. Phases 6 and later are **not built yet**. See ADR 0001, ADR 0006, ADR 0007,
 ADR 0008 and ADR 0009.
 

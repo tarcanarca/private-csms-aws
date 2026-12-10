@@ -146,7 +146,7 @@ describe('CommandDelivery outcomes', () => {
 });
 
 describe('CommandDelivery gating', () => {
-  it.each(['fenced', 'not_claimable'] as const)('%s claim sends and publishes nothing', async (kind) => {
+  it.each(['fenced', 'not_claimable', 'capability_pending'] as const)('%s claim sends and publishes nothing', async (kind) => {
     const t = setup({ claim: async () => ({ kind }) });
     await expect(t.delivery.deliver('CS-1', COMMAND)).resolves.toEqual({ delivered: false, commandId: COMMAND, reason: kind });
     expect(t.sent).toHaveLength(0);
@@ -256,6 +256,21 @@ describe('CommandDelivery.deliverQueued', () => {
     ]);
     expect(await t.delivery.deliverQueued('CS-1')).toHaveLength(1);
     expect(t.control.claimCommand).toHaveBeenCalledTimes(1);
+  });
+  it('a command waiting for a capability probe does not hold back the next one (ADR 0009 D10)', async () => {
+    const t = setup({ timeoutMs: 30 });
+    t.control.listQueuedCommands.mockResolvedValue([
+      { id: COMMAND, stationId: 'CS-1', commandType: 'ReserveNow', state: 'Queued', expiresAt: 'x', createdAt: 'a' },
+      { id: ATTEMPT, stationId: 'CS-1', commandType: 'RemoteStart', state: 'Queued', expiresAt: 'x', createdAt: 'b' },
+    ]);
+    t.control.claimCommand.mockImplementation(async (id: string): Promise<ClaimResult> =>
+      id === COMMAND ? { kind: 'capability_pending' } : { kind: 'claimed', command: startCmd({ commandId: id }) });
+    const results = await t.delivery.deliverQueued('CS-1');
+    expect(results).toEqual([
+      { delivered: false, commandId: COMMAND, reason: 'capability_pending' },
+      expect.objectContaining({ delivered: true, commandId: ATTEMPT }),
+    ]);
+    expect(t.sent).toHaveLength(1); // only the remote start
   });
   it('returns nothing when listing fails', async () => {
     const t = setup();

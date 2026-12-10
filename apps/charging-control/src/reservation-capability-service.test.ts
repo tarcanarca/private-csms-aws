@@ -1,5 +1,6 @@
 import type { ReservationCapabilityView } from '@csms/contracts';
 import type { CapacityFacts, StationCapabilityRepository, StationRecord, StationRepository } from '@csms/domain-stations';
+import { INITIAL_STATE, type ReservationRepository, type StoredReservation } from '@csms/domain-reservations';
 import { describe, expect, it, vi } from 'vitest';
 import { ReservationCapabilityService } from './reservation-capability-service.js';
 
@@ -71,5 +72,34 @@ describe('ReservationCapabilityService.status (ADR 0009 D3)', () => {
     expect((await setup({ capability }).service.status('CS-1'))!.capability).toEqual(capability);
     expect(await setup({ record: null }).service.status('NOPE')).toBeNull();
     expect(await setup({ facts: null }).service.status('NOPE')).toBeNull();
+  });
+});
+
+describe('ReservationCapabilityService.status counts reservations (ADR 0009 D3)', () => {
+  const held = (over: Partial<StoredReservation> = {}): StoredReservation => ({
+    id: 'r1', requestIdempotencyKey: 'k', stationId: 'CS-1', driverId: 'd', driverGroupToken: 'A'.repeat(20), wireReservationId: 1, state: INITIAL_STATE,
+    expiresAt: '2027-01-01T13:00:00Z', availabilityBasis: 'live', availabilityObservedAt: null, lastChargerStatus: null, consumedSessionId: null,
+    rowVersion: 1, createdAt: NOW.toISOString(), updatedAt: NOW.toISOString(), ...over,
+  });
+  const two = facts({ connectors: [{ connectorId: 1, status: 'Available' }, { connectorId: 2, status: 'Available' }] });
+  async function reserved(rows: StoredReservation[]) {
+    const t = setup({ facts: two });
+    const reservations = { withTransaction: async (work: (tx: unknown) => unknown) => work({ listOpenForStation: async () => rows }) } as unknown as ReservationRepository;
+    const service = new ReservationCapabilityService(t.repo, { getStation: async () => station(NOW.toISOString()) } as never, POLICY, () => NOW, reservations);
+    return (await service.status('CS-1'))!.capacity;
+  }
+
+  it('subtracts the reservations that still hold a slot, and only those', async () => {
+    expect(await reserved([held(), held({ id: 'r2' })])).toMatchObject({ reserved: 2, remaining: 0 });
+    const c = await reserved([
+      held(),
+      held({ id: 'r2', state: { lifecycle: 'Active', enforcement: 'Rejected' } }),
+      held({ id: 'r3', expiresAt: '2027-01-01T11:59:59Z' }),
+      held({ id: 'r4', state: { lifecycle: 'Cancelled', enforcement: 'CancelPending' } }),
+    ]);
+    expect(c).toMatchObject({ reserved: 2, remaining: 0 });
+  });
+  it('reports zero reserved without a reservation repository', async () => {
+    expect((await setup({ facts: two }).service.status('CS-1'))!.capacity).toMatchObject({ reserved: 0, remaining: 2 });
   });
 });

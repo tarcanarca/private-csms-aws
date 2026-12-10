@@ -8,11 +8,13 @@ import {
   ConnectivityEventSchema,
   ReservationCapabilityReportSchema,
   CreateDriverRequestSchema,
+  CreateReservationRequestSchema,
   CreateStationRequestSchema,
   EnrolTagRequestSchema,
   InboundEventEnvelopeSchema,
   RemoteStartRequestSchema,
   RemoteStopRequestSchema,
+  ReservationLifecycleSchema,
   StartTransactionRequestSchema,
   StationIdSchema,
   TransactionEventStartedRequestSchema,
@@ -25,6 +27,7 @@ import {
   VersionConflictError,
 } from '@csms/domain-access';
 import { DEFAULT_COMMAND_TIMINGS } from '@csms/domain-commands';
+import { DEFAULT_RESERVATION_TIMINGS } from '@csms/domain-reservations';
 import type { Logger } from '@csms/observability';
 import { StationAlreadyExistsError } from '@csms/domain-stations';
 import { ConflictingEventError, decodeSessionCursor, UnknownTransactionError } from '@csms/domain-sessions';
@@ -34,6 +37,7 @@ import {
   PgStationCapabilityRepository,
   PgCommandRepository,
   PgInboundEventRepository,
+  PgReservationRepository,
   PgSessionReadRepository,
   PgSessionRepository,
   PgStationRepository,
@@ -58,6 +62,7 @@ import { SessionQueryService } from './session-query-service.js';
 import { SessionService } from './session-service.js';
 import { TransactionEventService } from './transaction-event-service.js';
 import { ReservationCapabilityService } from './reservation-capability-service.js';
+import { ConflictingReservationKeyError, REFUSAL_HTTP, ReservationRefusedError, ReservationService } from './reservation-service.js';
 import { StationService } from './station-service.js';
 
 function tokenMatches(header: string | undefined, expected: string): boolean {
@@ -81,14 +86,16 @@ function isDependencyFailure(err: unknown): boolean {
 export function buildApp(deps: {
   pool: Pool;
   config: Pick<ControlConfig, 'internalApiToken' | 'operatorApiToken' | 'policy' | 'idTagPepper'> &
-    Partial<Pick<ControlConfig, 'commandTimings' | 'authorizationEvidenceWindowMs'>>;
+    Partial<Pick<ControlConfig, 'commandTimings' | 'authorizationEvidenceWindowMs' | 'reservationsEnabled' | 'reservationExpiryMinSeconds' | 'reservationExpiryMaxSeconds'>>;
   logger: Logger;
   clock?: () => Date;
 }): FastifyInstance {
   const { pool, config, logger } = deps;
   const service = new StationService(new PgStationRepository(pool), config.policy, deps.clock);
+  const reservationRepo = new PgReservationRepository(pool);
   const access = new AccessService(new PgAccessRepository(pool), new IdTagHasher(config.idTagPepper), {
     evidence: new PgAuthorizationEvidenceRepository(pool),
+    reservations: reservationRepo,
     ...(config.authorizationEvidenceWindowMs !== undefined && { evidenceWindowMs: config.authorizationEvidenceWindowMs }),
     ...(deps.clock && { clock: deps.clock }),
   });
@@ -111,7 +118,16 @@ export function buildApp(deps: {
     new PgStationRepository(pool),
     config.policy,
     deps.clock,
+    reservationRepo,
   );
+  const reservationService = new ReservationService(reservationRepo, access, new PgStationRepository(pool), config.policy, logger, {
+    enabled: config.reservationsEnabled ?? false,
+    timings: {
+      expiryMinSeconds: config.reservationExpiryMinSeconds ?? DEFAULT_RESERVATION_TIMINGS.expiryMinSeconds,
+      expiryMaxSeconds: config.reservationExpiryMaxSeconds ?? DEFAULT_RESERVATION_TIMINGS.expiryMaxSeconds,
+    },
+    ...(deps.clock && { clock: deps.clock }),
+  });
   const sessionQueries = new SessionQueryService(new PgSessionReadRepository(pool));
   const app = Fastify({
     loggerInstance: logger as unknown as FastifyBaseLogger,
@@ -173,6 +189,13 @@ export function buildApp(deps: {
     }
     if (err instanceof SessionNotActiveError) {
       return reply.code(409).send({ error: { code: 'session_not_active', message: err.message } });
+    }
+    if (err instanceof ReservationRefusedError) {
+      const { status, code } = REFUSAL_HTTP[err.refusal];
+      return reply.code(status).send({ error: { code, message: err.message } });
+    }
+    if (err instanceof ConflictingReservationKeyError) {
+      return reply.code(422).send({ error: { code: 'idempotency_key_conflict', message: err.message } });
     }
     if (err instanceof ClaimRejectedError) {
       return reply.code(409).send({ error: { code: err.code, message: err.message } });
@@ -416,6 +439,41 @@ export function buildApp(deps: {
         ...(q.stationId !== undefined && { stationId: q.stationId }),
         ...(q.state !== undefined && { state: q.state }),
       }),
+    };
+  });
+
+  // Reservations (ADR 0009). Creating needs RESERVATIONS_ENABLED; reading does not.
+  app.post('/api/v1/stations/:stationId/reservations', async (req, reply) => {
+    const { stationId } = z.object({ stationId: StationIdSchema }).parse(req.params);
+    const key = keyHeader(req);
+    const body = CreateReservationRequestSchema.parse(req.body);
+    const { reservation, created } = await reservationService.create(stationId, `reserve:${stationId}:${key}`, body);
+    return reply.code(created ? 201 : 200).send(reservation);
+  });
+  app.get('/api/v1/reservations/:id', async (req, reply) => {
+    const { id } = idParam.parse(req.params);
+    const r = await reservationService.get(id);
+    if (!r) return reply.code(404).send(notFound('Reservation'));
+    return r;
+  });
+  app.get('/api/v1/reservations', async (req) => {
+    const q = z
+      .object({
+        stationId: StationIdSchema.optional(),
+        driverId: z.string().uuid().optional(),
+        lifecycle: ReservationLifecycleSchema.optional(),
+        limit: z.coerce.number().int().min(1).max(200).default(100),
+      })
+      .parse(req.query);
+    return {
+      items: await reservationService.list(
+        {
+          ...(q.stationId !== undefined && { stationId: q.stationId }),
+          ...(q.driverId !== undefined && { driverId: q.driverId }),
+          ...(q.lifecycle !== undefined && { lifecycle: q.lifecycle }),
+        },
+        q.limit,
+      ),
     };
   });
   return app;

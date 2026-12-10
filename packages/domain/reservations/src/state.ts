@@ -188,3 +188,18 @@ export function isConsumable(s: ReservationState, now: Date, expiresAt: Date): b
     (s.enforcement === 'Pending' || s.enforcement === 'Confirmed' || s.enforcement === 'Unknown')
   );
 }
+
+/** What the capacity and per-driver rules need of a stored reservation. */
+export interface HoldCandidate {
+  state: ReservationState;
+  expiresAt: string;
+}
+
+/** How many of the reservations are conflict-active now: the `reservedCount` of `calculateCapacity`. */
+export function countConflictActive(reservations: readonly HoldCandidate[], now: Date): number {
+  return reservations.filter((r) => isConflictActive(r.state, now, new Date(r.expiresAt))).length;
+}
+
+export function hasConflictActive(reservations: readonly HoldCandidate[], now: Date): boolean {
+  return countConflictActive(reservations, now) > 0;
+}

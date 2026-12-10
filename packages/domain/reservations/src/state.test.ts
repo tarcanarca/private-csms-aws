@@ -6,6 +6,8 @@ import {
   applyConsumption,
   applyExpiry,
   applyReserveResult,
+  countConflictActive,
+  hasConflictActive,
   INITIAL_STATE,
   isConflictActive,
   isConsumable,
@@ -247,5 +249,24 @@ describe('properties', () => {
       }),
     );
     expect(T0.getTime()).toBeLessThan(EXPIRY.getTime());
+  });
+});
+
+describe('counting conflict-active reservations', () => {
+  const at = (state: ReservationState, expiresAt = EXPIRY.toISOString()) => ({ state, expiresAt });
+  it('counts only those that still hold a slot at the given time', () => {
+    const rs = [
+      at(s('Active', 'Pending')),
+      at(s('Active', 'Confirmed')),
+      at(s('Active', 'Rejected')),
+      at(s('Cancelled', 'CancelPending')),
+      at(s('Cancelled', 'Cancelled')),
+      at(s('Consumed', 'Confirmed')),
+      at(s('Active', 'Pending'), '2027-01-01T10:10:00Z'), // already past its own expiry at BEFORE
+    ];
+    expect(countConflictActive(rs, BEFORE)).toBe(3);
+    expect(hasConflictActive(rs, BEFORE)).toBe(true);
+    expect(countConflictActive(rs, AFTER)).toBe(0);
+    expect(hasConflictActive([], BEFORE)).toBe(false);
   });
 });

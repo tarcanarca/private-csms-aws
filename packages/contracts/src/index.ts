@@ -108,7 +108,20 @@ export const AuthorizeRequestSchema = z.object({
 });
 export type AuthorizeRequest = z.infer<typeof AuthorizeRequestSchema>;
 
-export const AuthorizeDecisionSchema = z.object({ status: AuthorizationStatusSchema });
+/**
+ * The opaque token a charger knows a driver by in a reservation (ADR 0009 D5): 20 uppercase hexadecimal characters, the
+ * OCPP 1.6 `idTag` and `parentIdTag` limit. Pseudonymous: never log it.
+ */
+export const DriverGroupTokenSchema = z.string().regex(/^[0-9A-F]{20}$/);
+
+export const AuthorizeDecisionSchema = z.object({
+  status: AuthorizationStatusSchema,
+  /**
+   * Set only for an accepted, enrolled tag whose driver has a consumable reservation at the station (ADR 0009 D6). The 1.6
+   * adapter sends it as `idTagInfo.parentIdTag`. Optional, so a gateway from before Phase 5 simply never sees it.
+   */
+  driverGroupToken: DriverGroupTokenSchema.optional(),
+});
 export type AuthorizeDecision = z.infer<typeof AuthorizeDecisionSchema>;
 
 // ---------- Gateway -> Control: StartTransaction (POST /internal/ocpp/start-transaction) ----------
@@ -132,6 +145,8 @@ export type StartTransactionRequest = z.infer<typeof StartTransactionRequestSche
 export const StartTransactionDecisionSchema = z.object({
   transactionId: z.number().int(),
   authorizationStatus: AuthorizationStatusSchema,
+  /** As in `AuthorizeDecisionSchema`: for a station that starts without a separate Authorize. */
+  driverGroupToken: DriverGroupTokenSchema.optional(),
 });
 export type StartTransactionDecision = z.infer<typeof StartTransactionDecisionSchema>;
 
@@ -276,6 +291,8 @@ export function isReservationCommandType(t: CommandType): t is (typeof RESERVATI
  */
 export const ReservationChargerStatusSchema = z.enum([
   'Accepted', 'Faulted', 'Occupied', 'Rejected', 'Unavailable', 'CallError', 'Timeout', 'ConnectionLost', 'InvalidResponse',
+  // Not an answer of the charger: the reconnect probe found reservations unsupported or disabled, so nothing was sent (D10).
+  'NotSupported',
 ]);
 export type ReservationChargerStatus = z.infer<typeof ReservationChargerStatusSchema>;
 export const CommandStateSchema = z.enum([
@@ -382,8 +399,11 @@ export const ClaimedCommandSchema = z.object({
   reservation: ClaimedReservationSchema.nullable().default(null),
 });
 export type ClaimedCommand = z.infer<typeof ClaimedCommandSchema>;
-/** Gateway -> Control 409 codes: `fenced` (stale epoch or connection), `not_claimable` (not Queued or expired). */
-export const ClaimRejectionCodeSchema = z.enum(['fenced', 'not_claimable']);
+/**
+ * Gateway -> Control 409 codes: `fenced` (stale epoch or connection), `not_claimable` (not Queued, expired, or a reservation
+ * that can no longer be sent), `capability_pending` (a `ReserveNow` waits for a capability probe on this connection, D10).
+ */
+export const ClaimRejectionCodeSchema = z.enum(['fenced', 'not_claimable', 'capability_pending']);
 export type ClaimRejectionCode = z.infer<typeof ClaimRejectionCodeSchema>;
 
 /** Coordinator/Gateway: GET /internal/commands/:id and GET /internal/stations/:id/commands?state=Queued. No raw idTag. */
@@ -690,6 +710,57 @@ export const StationReservationStatusViewSchema = z.object({
   capacity: ReservationCapacityViewSchema,
 });
 export type StationReservationStatusView = z.infer<typeof StationReservationStatusViewSchema>;
+
+// ---------- Reservations (ADR 0009) ----------
+
+export const ReservationLifecycleSchema = z.enum(['Active', 'Consumed', 'Cancelled', 'Expired']);
+export type ReservationLifecycleView = z.infer<typeof ReservationLifecycleSchema>;
+export const ReservationEnforcementSchema = z.enum(['Pending', 'Confirmed', 'Rejected', 'Unknown', 'CancelPending', 'Cancelled']);
+export type ReservationEnforcementView = z.infer<typeof ReservationEnforcementSchema>;
+/** `live`: the station was online when the reservation was admitted. `last_known`: the facts are what it last reported. */
+export const AvailabilityBasisSchema = z.enum(['live', 'last_known']);
+export type AvailabilityBasis = z.infer<typeof AvailabilityBasisSchema>;
+
+/**
+ * Operator: POST /api/v1/stations/:stationId/reservations. Header `Idempotency-Key` is required.
+ * The operator names the driver. When this becomes a Driver API the driver id comes from the authenticated subject and a
+ * caller can no longer choose it (ADR 0009 D1).
+ */
+export const CreateReservationRequestSchema = z
+  .object({
+    driverId: z.string().uuid(),
+    /** Absolute expiry, within the configured bounds. */
+    expiresAt: z.string().datetime({ offset: true }),
+  })
+  .strict();
+export type CreateReservationRequest = z.infer<typeof CreateReservationRequestSchema>;
+
+/**
+ * Operator view. Never contains the driver group token or any RFID. `enforcement` says what the charger is known to do:
+ * only `Confirmed` means the charger accepted the reservation. A reservation admitted on `last_known` facts, or one that
+ * is still `Pending`, does not guarantee a free charger.
+ */
+export const ReservationViewSchema = z.object({
+  id: z.string().uuid(),
+  stationId: StationIdSchema,
+  driverId: z.string().uuid(),
+  /** The integer the charger knows the reservation by. */
+  wireReservationId: z.number().int().min(1),
+  lifecycle: ReservationLifecycleSchema,
+  enforcement: ReservationEnforcementSchema,
+  expiresAt: z.string(),
+  availabilityBasis: AvailabilityBasisSchema,
+  /** When the capacity and capability facts used at admission were observed. Null when none was. */
+  availabilityObservedAt: z.string().nullable(),
+  lastChargerStatus: ReservationChargerStatusSchema.nullable(),
+  consumedSessionId: z.string().uuid().nullable(),
+  rowVersion: z.number().int(),
+  createdAt: z.string(),
+  updatedAt: z.string(),
+});
+export type ReservationView = z.infer<typeof ReservationViewSchema>;
+export const ReservationListViewSchema = z.object({ items: z.array(ReservationViewSchema) });
+export type ReservationListView = z.infer<typeof ReservationListViewSchema>;
 
 export const ErrorBodySchema = z.object({
   error: z.object({ code: z.string(), message: z.string() }),

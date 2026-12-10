@@ -45,7 +45,11 @@ export interface ControlPort {
   /** Queued commands of a station in creation order. Throws ControlUnavailableError. */
   listQueuedCommands(stationId: string): Promise<InternalCommandView[]>;
 }
-export type ClaimResult = { kind: 'claimed'; command: ClaimedCommand } | { kind: 'fenced' } | { kind: 'not_claimable' };
+export type ClaimResult =
+  | { kind: 'claimed'; command: ClaimedCommand }
+  | { kind: 'fenced' }
+  | { kind: 'not_claimable' }
+  | { kind: 'capability_pending' };
 
 /** Best-effort reporting of station connectivity. Never part of an OCPP reply. */
 export interface ConnectivityPort {

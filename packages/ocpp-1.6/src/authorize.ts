@@ -32,6 +32,7 @@ export function toCanonicalAuthorize(ctx: MessageContext, p: AuthorizeRequest16)
   };
 }
 
+/** A driver group token becomes `parentIdTag`, the field a 1.6 station matches against a reservation (ADR 0009 D6, D8). */
 export function fromAuthorizeDecision(d: AuthorizeDecision): AuthorizeResponse16 {
-  return { idTagInfo: { status: d.status } };
+  return { idTagInfo: { status: d.status, ...(d.driverGroupToken !== undefined && { parentIdTag: d.driverGroupToken }) } };
 }
