@@ -17,6 +17,10 @@ import startRequestOut from './schemas/RequestStartTransactionRequest.json' with
 import startResponseOut from './schemas/RequestStartTransactionResponse.json' with { type: 'json' };
 import stopRequestOut from './schemas/RequestStopTransactionRequest.json' with { type: 'json' };
 import stopResponseOut from './schemas/RequestStopTransactionResponse.json' with { type: 'json' };
+import reserveNowRequest from './schemas/ReserveNowRequest.json' with { type: 'json' };
+import reserveNowResponse from './schemas/ReserveNowResponse.json' with { type: 'json' };
+import cancelReservationRequest from './schemas/CancelReservationRequest.json' with { type: 'json' };
+import cancelReservationResponse from './schemas/CancelReservationResponse.json' with { type: 'json' };
 import getVariablesRequest from './schemas/GetVariablesRequest.json' with { type: 'json' };
 import getVariablesResponse from './schemas/GetVariablesResponse.json' with { type: 'json' };
 import { ErrorCode, OcppCallError } from './errors.js';
@@ -155,32 +159,43 @@ export class OutboundPayloadError extends Error {
   }
 }
 
-export type OutboundResponse = { ok: true; status: 'Accepted' | 'Rejected' } | { ok: false; reason: string };
+/**
+ * `status` is what the command machine needs. `detail` is set for a refused ReserveNow: the station's own status word
+ * (Faulted, Occupied, Rejected or Unavailable), one of a fixed list that the schema enforces.
+ */
+export type OutboundResponse = { ok: true; status: 'Accepted' | 'Rejected'; detail?: string } | { ok: false; reason: string };
+type OutboundKind = 'START' | 'STOP' | 'RESERVE' | 'CANCEL';
 
 const outboundRequestValidators = {
   START: ajv.compile(startRequestOut),
   STOP: ajv.compile(stopRequestOut),
+  RESERVE: ajv.compile(reserveNowRequest),
+  CANCEL: ajv.compile(cancelReservationRequest),
 };
 const outboundResponseValidators = {
   START: ajv.compile(startResponseOut),
   STOP: ajv.compile(stopResponseOut),
+  RESERVE: ajv.compile(reserveNowResponse),
+  CANCEL: ajv.compile(cancelReservationResponse),
 };
 
 // Error text carries only schema paths and keyword messages, never payload values (the payload may hold an idTag).
-function assertOutboundRequest(kind: 'START' | 'STOP', action: string, payload: unknown): void {
+function assertOutboundRequest(kind: OutboundKind, action: string, payload: unknown): void {
   const validate = outboundRequestValidators[kind];
   if (validate(payload)) return;
   const errors = (validate.errors ?? []).map(describe);
   throw new OutboundPayloadError(`Outbound ${action} payload is invalid: ${errors.join('; ')}`, errors);
 }
 
-function parseOutboundResponse(kind: 'START' | 'STOP', payload: unknown): OutboundResponse {
+function parseOutboundResponse(kind: OutboundKind, payload: unknown): OutboundResponse {
   const validate = outboundResponseValidators[kind];
   if (!validate(payload)) {
     return { ok: false, reason: (validate.errors ?? []).map(describe).join('; ') || 'Response does not conform to schema' };
   }
-  const status = (payload as { status: 'Accepted' | 'Rejected' }).status;
-  return { ok: true, status };
+  const status = (payload as { status: string }).status;
+  if (status === 'Accepted') return { ok: true, status: 'Accepted' };
+  // ReserveNow has four ways to say no; keep which one. The schema limits it to a fixed list, so it is safe to pass on.
+  return kind === 'RESERVE' ? { ok: true, status: 'Rejected', detail: status } : { ok: true, status: 'Rejected' };
 }
 
 /** Throws OutboundPayloadError if our RequestStartTransaction payload violates the schema. */
@@ -194,6 +209,22 @@ export function validateRemoteStopRequest(payload: unknown): void {
 /** Station's RequestStartTransaction response: `ok:false` when it is not schema-valid (the CALL then counts as an invalid response). */
 export function parseRemoteStartResponse(payload: unknown): OutboundResponse {
   return parseOutboundResponse('START', payload);
+}
+/** Throws OutboundPayloadError if our ReserveNow payload violates the schema. */
+export function validateReserveNowRequest(payload: unknown): void {
+  assertOutboundRequest('RESERVE', 'ReserveNow', payload);
+}
+/** Throws OutboundPayloadError if our CancelReservation payload violates the schema. */
+export function validateCancelReservationRequest(payload: unknown): void {
+  assertOutboundRequest('CANCEL', 'CancelReservation', payload);
+}
+/** Station's ReserveNow response: Accepted, or Rejected with the station's status word in `detail`. `ok:false` when invalid. */
+export function parseReserveNowResponse(payload: unknown): OutboundResponse {
+  return parseOutboundResponse('RESERVE', payload);
+}
+/** Station's CancelReservation response: Accepted or Rejected. `ok:false` when it is not schema-valid. */
+export function parseCancelReservationResponse(payload: unknown): OutboundResponse {
+  return parseOutboundResponse('CANCEL', payload);
 }
 /** Station's RequestStopTransaction response: `ok:false` when it is not schema-valid. */
 export function parseRemoteStopResponse(payload: unknown): OutboundResponse {

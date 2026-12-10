@@ -5,6 +5,7 @@ import {
   applyMatchWindowElapsed,
   applyObservation,
   applyOutcome,
+  applyReservationOutcome,
   applyStaleDispatch,
   isTerminal,
   matchesRemoteStart,
@@ -25,6 +26,7 @@ import {
 } from '@csms/domain-commands';
 import type { CommandObservations } from '@csms/domain-sessions';
 import { withTransaction, type Pool, type Queryable } from './db.js';
+import { applyReservationOperationResult } from './reservation-outcome.js';
 
 interface CommandRow {
   id: string;
@@ -42,6 +44,7 @@ interface CommandRow {
   expires_at: Date;
   dispatched_at: Date | null;
   matched_session_id: string | null;
+  reservation_id: string | null;
   row_version: number;
   created_at: Date;
   updated_at: Date;
@@ -62,7 +65,7 @@ interface AttemptRow {
 }
 
 const COMMAND_COLUMNS = `id, request_idempotency_key, station_id, command_type, connector_id, evse_id, session_id,
-  remote_start_id, id_tag_hash, id_tag_hint, dispatch_payload, state, expires_at, dispatched_at, matched_session_id, row_version,
+  remote_start_id, id_tag_hash, id_tag_hint, dispatch_payload, state, expires_at, dispatched_at, matched_session_id, reservation_id, row_version,
   created_at, updated_at`;
 const ATTEMPT_COLUMNS = `id, command_id, connection_id, connection_epoch, gateway_instance_id, ocpp_message_id,
   claimed_at, sent_at, outcome, response_payload, responded_at`;
@@ -97,6 +100,7 @@ function toCommand(r: CommandRow): StoredCommand {
     expiresAt: r.expires_at.toISOString(),
     dispatchedAt: r.dispatched_at?.toISOString() ?? null,
     matchedSessionId: r.matched_session_id,
+    reservationId: r.reservation_id,
     rowVersion: r.row_version,
     createdAt: r.created_at.toISOString(),
     updatedAt: r.updated_at.toISOString(),
@@ -136,14 +140,23 @@ export function commandTx(q: Queryable): CommandTx {
   }
 
   /** Conditional sweep UPDATE: moves rows from one state to another, idempotent, scrubs the payload when terminal. */
-  async function sweep(from: CommandState | CommandState[], to: CommandState, where: string, params: unknown[]): Promise<number> {
-    const { rowCount } = await q.query(
+  async function sweepRows(
+    from: CommandState | CommandState[],
+    to: CommandState,
+    where: string,
+    params: unknown[],
+  ): Promise<Array<{ id: string; command_type: CommandType; reservation_id: string | null }>> {
+    const { rows } = await q.query<{ id: string; command_type: CommandType; reservation_id: string | null }>(
       `UPDATE operation.remote_command SET state = $1, row_version = row_version + 1, updated_at = now(),
          ${SCRUB_IF_TERMINAL('$1')}
-       WHERE state = ANY($2::text[]) AND ${where}`,
+       WHERE state = ANY($2::text[]) AND ${where}
+       RETURNING id, command_type, reservation_id`,
       [to, Array.isArray(from) ? from : [from], ...params],
     );
-    return rowCount ?? 0;
+    return rows;
+  }
+  async function sweep(from: CommandState | CommandState[], to: CommandState, where: string, params: unknown[]): Promise<number> {
+    return (await sweepRows(from, to, where, params)).length;
   }
 
   /** Optimistic state change used by outcomes. Returns the updated command or null on version mismatch. */
@@ -173,10 +186,10 @@ export function commandTx(q: Queryable): CommandTx {
       const { rows } = await q.query<CommandRow>(
         `INSERT INTO operation.remote_command
            (request_idempotency_key, station_id, command_type, connector_id, evse_id, session_id, remote_start_id,
-            id_tag_hash, id_tag_hint, dispatch_payload, expires_at, created_at, updated_at)
+            id_tag_hash, id_tag_hint, dispatch_payload, expires_at, created_at, updated_at, reservation_id)
          VALUES ($1, $2, $3, $4, $5, $6,
                  COALESCE($7::integer, CASE WHEN $3 = 'RemoteStart' THEN nextval('operation.remote_start_id_seq')::integer END),
-                 $8, $9, $10, $11, $12::timestamptz, $12::timestamptz)
+                 $8, $9, $10, $11, $12::timestamptz, $12::timestamptz, $13::uuid)
          ON CONFLICT (request_idempotency_key) DO NOTHING
          RETURNING ${COMMAND_COLUMNS}`,
         [
@@ -192,6 +205,7 @@ export function commandTx(q: Queryable): CommandTx {
           JSON.stringify(command.dispatchPayload),
           command.expiresAt,
           now,
+          command.reservationId ?? null,
         ],
       );
       if (rows[0]) {
@@ -284,6 +298,11 @@ export function commandTx(q: Queryable): CommandTx {
            updated_at = $2::timestamptz, dispatch_payload = '{}'::jsonb
          FROM operation.remote_command AS prev
          WHERE c.id = $1 AND prev.id = c.id AND c.state = $3 AND c.expires_at > $2::timestamptz
+           AND (c.reservation_id IS NULL OR EXISTS (
+             -- ReserveNow is never sent for a reservation that is no longer Active and Pending; CancelReservation never for an Active one.
+             SELECT 1 FROM operation.reservation r WHERE r.id = c.reservation_id
+               AND ((c.command_type = 'ReserveNow' AND r.lifecycle = 'Active' AND r.enforcement = 'Pending')
+                 OR (c.command_type = 'CancelReservation' AND r.lifecycle IN ('Cancelled', 'Expired')))))
          RETURNING ${COMMAND_COLUMNS.replace(/\b([a-z_]+)\b/g, 'c.$1')}, prev.dispatch_payload AS claimed_payload`,
         [commandId, now, 'Queued', applyClaim('Queued')],
       );
@@ -294,11 +313,23 @@ export function commandTx(q: Queryable): CommandTx {
          VALUES ($1, $2, $3, $4, $5, $6::timestamptz) RETURNING id`,
         [commandId, input.connectionId, input.connectionEpoch, input.gatewayInstanceId, input.ocppMessageId, now],
       );
+      // What the gateway needs to send a reservation operation. It leaves Control only in this response (ADR 0009 D8).
+      let reservation = null;
+      if (rows[0].reservation_id) {
+        const r = await q.query<{ wire_reservation_id: number; driver_group_token: string; expires_at: Date }>(
+          'SELECT wire_reservation_id, driver_group_token, expires_at FROM operation.reservation WHERE id = $1',
+          [rows[0].reservation_id],
+        );
+        const row = r.rows[0];
+        if (!row) throw new Error('Reservation vanished while its command was claimed');
+        reservation = { wireReservationId: row.wire_reservation_id, driverGroupToken: row.driver_group_token, expiresAt: row.expires_at.toISOString() };
+      }
       return {
         kind: 'claimed',
         command: toCommand(rows[0]),
         attemptId: attempt.rows[0]!.id,
         dispatchPayload: rows[0].claimed_payload,
+        reservation,
       };
     },
 
@@ -325,7 +356,8 @@ export function commandTx(q: Queryable): CommandTx {
         const current = await selectCommand(input.commandId);
         if (!current) return none;
         if (!attemptUpdated) return { command: current, previousState: current.state, stateChanged: false, attemptUpdated };
-        const next = applyOutcome(current.state, input.outcome);
+        // A reservation operation ends on the charger's answer (ADR 0009 D12); a remote command waits for an observation.
+        const next = current.reservationId ? applyReservationOutcome(current.state, input.outcome) : applyOutcome(current.state, input.outcome);
         if (next === NO_CHANGE) {
           return { command: current, previousState: current.state, stateChanged: false, attemptUpdated };
         }
@@ -357,21 +389,31 @@ export function commandTx(q: Queryable): CommandTx {
       return sweep('Queued', applyExpiry('Queued') as CommandState, 'expires_at <= $3::timestamptz', [ctx.now]);
     },
 
-    markStaleDispatched(ctx: SweepContext) {
-      return sweep(
+    async markStaleDispatched(ctx: SweepContext) {
+      const rows = await sweepRows(
         'Dispatched',
         applyStaleDispatch('Dispatched') as CommandState,
         "dispatched_at <= $3::timestamptz - $4::double precision * interval '1 millisecond'",
         [ctx.now, ctx.staleDispatchThresholdMs],
       );
+      // A reservation operation that was claimed but never answered may have reached the charger: its reservation is
+      // Unknown, not Pending (ADR 0009 D12). The word `Timeout` stands for "no answer"; the gateway reported nothing.
+      for (const r of rows) {
+        if (r.reservation_id && (r.command_type === 'ReserveNow' || r.command_type === 'CancelReservation')) {
+          await applyReservationOperationResult(q, { reservationId: r.reservation_id, operation: r.command_type, outcome: 'Timeout', now: ctx.now });
+        }
+      }
+      return rows.length;
     },
 
-    /** Acknowledged or Indeterminate past `dispatched_at + matchWindow` -> Failed (ADR 0008; review findings 1 and 9). */
+    /** Acknowledged or Indeterminate past `dispatched_at + matchWindow` -> Failed (ADR 0008; review findings 1 and 9). Remote commands only. */
     failUnmatchedAfterWindow(ctx: SweepContext) {
       return sweep(
         ['Acknowledged', 'Indeterminate'],
         applyMatchWindowElapsed('Acknowledged') as CommandState,
-        "dispatched_at + $4::double precision * interval '1 millisecond' < $3::timestamptz",
+        // Reservation operations are excluded: they have no observation to wait for. An ambiguous one stays Indeterminate
+        // until the charger's late answer settles it, or the reservation expires (ADR 0009 D12).
+        "reservation_id IS NULL AND dispatched_at + $4::double precision * interval '1 millisecond' < $3::timestamptz",
         [ctx.now, ctx.matchWindowMs],
       );
     },

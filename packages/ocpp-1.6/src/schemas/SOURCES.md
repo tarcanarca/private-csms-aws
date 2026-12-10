@@ -31,5 +31,10 @@ TODO before production: diff these files against the OCA package. Files added in
 | RemoteStopTransactionResponse.json | a846b40b409bc6901d75afeccac0f79f0f7bb73a2a868c13a45db5a73ad0b22f |
 | GetConfiguration.json | c1a593916a0531c1b2443d037cb194207399e6bdf10dc44b323b2f8d011ff858 |
 | GetConfigurationResponse.json | 841369d8d0b2bef38c505bf11e83fbf9a6466030dd95643536a3c733431c37a7 |
+| ReserveNow.json | aa7c353475e9673b495855dd7a71b9a64df23352f4aeb8668e948d50f68cb6c4 |
+| ReserveNowResponse.json | f78491c0ecb54f83cd69d8f4172ef5828831e3761af243168123440879658349 |
+| CancelReservation.json | 09ba79e60521fe82fb15233be1bac9f80bd9c560be66a985032d32da367c4663 |
+| CancelReservationResponse.json | 8462da803e814bf588516ffd253fbffad731aea9c37cd9f7d6860ffe6a1a21c3 |
+The ReserveNow and CancelReservation files (Phase 5, outbound) were retrieved from the same source on 2026-12-10. Method check: the same download of `Heartbeat.json` reproduces the recorded hash above.
 The GetConfiguration files (Phase 5, outbound capability probe) were retrieved from the same source on 2026-12-08. Method check: the same download of `Heartbeat.json` reproduces the recorded hash above.
 `tests/protocol/schema-provenance.test.ts` fails if a hash changes.

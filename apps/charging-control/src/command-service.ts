@@ -225,6 +225,7 @@ export class CommandService {
       transactionId: typeof p['transactionId'] === 'string' ? p['transactionId'] : null,
       idTag: c.commandType === 'RemoteStart' && typeof p['idTag'] === 'string' ? p['idTag'] : null,
       remoteStartId: c.remoteStartId,
+      reservation: result.reservation,
     };
   }
 

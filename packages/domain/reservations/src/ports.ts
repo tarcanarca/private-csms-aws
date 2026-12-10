@@ -4,6 +4,9 @@
  */
 import type { ReservationState } from './state.js';
 
+/** The two operations that reach a station for a reservation. */
+export type ReservationOperation = 'ReserveNow' | 'CancelReservation';
+
 /** Whether the station was connected when the reservation was admitted. Offline admission uses last-known facts. */
 export type AvailabilityBasis = 'live' | 'last_known';
 
@@ -50,6 +53,12 @@ export interface ReservationTx {
   listForStation(stationId: string): Promise<StoredReservation[]>;
   /** The driver's reservations that are not terminal, at any station. */
   listOpenForDriver(driverId: string): Promise<StoredReservation[]>;
+  /**
+   * Creates the command that carries `operation` to the station, and its outbox row, in this transaction (ADR 0009 D12).
+   * The command expires with the reservation. Idempotent: a reservation has at most one ReserveNow and one CancelReservation,
+   * so a second call returns the first (`created: false`).
+   */
+  enqueueOperation(reservationId: string, operation: ReservationOperation, now: string): Promise<{ commandId: string; created: boolean }>;
   /** Optimistic state change; false when `expectedRowVersion` no longer matches. */
   setState(id: string, next: ReservationState, expectedRowVersion: number, now: string): Promise<boolean>;
 }

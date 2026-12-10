@@ -2,8 +2,10 @@
 import type { ClaimedCommand, CommandType } from '@csms/contracts';
 import {
   OutboundPayloadError,
+  validateCancelReservationRequest,
   validateRemoteStartRequest,
   validateRemoteStopRequest,
+  validateReserveNowRequest,
 } from './validation.js';
 
 export interface RemoteStartTransactionRequest16 {
@@ -14,9 +16,23 @@ export interface RemoteStopTransactionRequest16 {
   transactionId: number;
 }
 
+/** ReserveNow for the whole station: connector 0 (ADR 0009 D2). The driver group token is the idTag and the parentIdTag (D8). */
+export interface ReserveNowRequest16 {
+  connectorId: 0;
+  expiryDate: string;
+  idTag: string;
+  parentIdTag: string;
+  reservationId: number;
+}
+export interface CancelReservationRequest16 {
+  reservationId: number;
+}
+
 const ACTIONS: Record<CommandType, string> = {
   RemoteStart: 'RemoteStartTransaction',
   RemoteStop: 'RemoteStopTransaction',
+  ReserveNow: 'ReserveNow',
+  CancelReservation: 'CancelReservation',
 };
 
 /** OCPP 1.6 action name for a canonical command type. */
@@ -47,7 +63,40 @@ export function toRemoteStopTransaction(command: ClaimedCommand): RemoteStopTran
   return payload;
 }
 
+// Error messages below must never contain the group token.
+export function toReserveNow(command: ClaimedCommand): ReserveNowRequest16 {
+  if (command.commandType !== 'ReserveNow') throw new OutboundPayloadError('Command is not a ReserveNow');
+  const r = command.reservation;
+  if (r === null) throw new OutboundPayloadError('ReserveNow command has no reservation');
+  const payload: ReserveNowRequest16 = {
+    connectorId: 0,
+    expiryDate: r.expiresAt,
+    idTag: r.driverGroupToken,
+    parentIdTag: r.driverGroupToken,
+    reservationId: r.wireReservationId,
+  };
+  validateReserveNowRequest(payload);
+  return payload;
+}
+
+export function toCancelReservation(command: ClaimedCommand): CancelReservationRequest16 {
+  if (command.commandType !== 'CancelReservation') throw new OutboundPayloadError('Command is not a CancelReservation');
+  if (command.reservation === null) throw new OutboundPayloadError('CancelReservation command has no reservation');
+  const payload: CancelReservationRequest16 = { reservationId: command.reservation.wireReservationId };
+  validateCancelReservationRequest(payload);
+  return payload;
+}
+
 /** Payload for the CALL of a claimed command, schema-checked. Throws OutboundPayloadError. */
 export function toOutboundPayload(command: ClaimedCommand): unknown {
-  return command.commandType === 'RemoteStart' ? toRemoteStartTransaction(command) : toRemoteStopTransaction(command);
+  switch (command.commandType) {
+    case 'RemoteStart':
+      return toRemoteStartTransaction(command);
+    case 'RemoteStop':
+      return toRemoteStopTransaction(command);
+    case 'ReserveNow':
+      return toReserveNow(command);
+    case 'CancelReservation':
+      return toCancelReservation(command);
+  }
 }

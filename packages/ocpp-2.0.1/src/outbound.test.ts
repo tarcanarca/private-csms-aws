@@ -12,6 +12,7 @@ const base: ClaimedCommand = {
   transactionId: null,
   idTag: null,
   remoteStartId: null,
+  reservation: null,
 };
 const start = (o: Partial<ClaimedCommand> = {}): ClaimedCommand => ({ ...base, idTag: 'TAG-SECRET-1', remoteStartId: 7, ...o });
 const stop = (o: Partial<ClaimedCommand> = {}): ClaimedCommand => ({ ...base, commandType: 'RemoteStop', transactionId: 'tx-abc', ...o });

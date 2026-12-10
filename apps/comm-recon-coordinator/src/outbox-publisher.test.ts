@@ -60,6 +60,21 @@ describe('OutboxPublisher.runOnce', () => {
     expect(sqlText[3]).toBe('COMMIT');
   });
 
+  // ADR 0009 D15: the Coordinator understands the reservation operations before any producer exists. An old one would
+  // treat these as poison, which is why the producer stays off until every Coordinator is new.
+  it.each(['ReserveNow', 'CancelReservation'])('publishes a %s work message and never leaves it as poison', async (commandType) => {
+    const { pool } = fakePool([{ id: uuid(1), payload: { ...payload(1), commandType } }]);
+    const { sqs, calls } = fakeSqs(allOk);
+    const r = await new OutboxPublisher(pool, sqs, 'q', logger, opts).runOnce();
+    expect(r).toMatchObject({ selected: 1, published: 1, skipped: 0 });
+    expect(JSON.parse(calls[0]![0]!.MessageBody)).toMatchObject({ commandType });
+  });
+  it('still refuses a command type it does not know', async () => {
+    const { pool } = fakePool([{ id: uuid(1), payload: { ...payload(1), commandType: 'Reset' } }]);
+    const { sqs, calls } = fakeSqs(allOk);
+    expect(await new OutboxPublisher(pool, sqs, 'q', logger, opts).runOnce()).toMatchObject({ published: 0, skipped: 1 });
+    expect(calls).toHaveLength(0);
+  });
   it('chunks into SendMessageBatch calls of at most 10', async () => {
     const rows = Array.from({ length: 23 }, (_, i) => ({ id: uuid(i + 1), payload: payload(i + 1) }));
     const { pool } = fakePool(rows);
