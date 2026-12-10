@@ -71,7 +71,12 @@ export interface ClaimInput {
 export type ClaimResult =
   | { kind: 'claimed'; command: StoredCommand; attemptId: string; dispatchPayload: Record<string, unknown>; reservation: ClaimedReservation | null }
   | { kind: 'fenced' }
-  | { kind: 'not_claimable' };
+  | { kind: 'not_claimable' }
+  /**
+   * A `ReserveNow` is not sent until a capability probe succeeded on this connection (ADR 0009 D10). The command stays Queued;
+   * the gateway asks again after the probe, and a reconnect lists it again.
+   */
+  | { kind: 'capability_pending' };
 
 export interface OutcomeInput {
   commandId: string;

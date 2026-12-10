@@ -62,7 +62,13 @@ export class StartAlreadyPendingError extends Error {
 /** Claim refused. 409 with `code` as the error code. */
 export class ClaimRejectedError extends Error {
   constructor(readonly code: ClaimRejectionCode) {
-    super(code === 'fenced' ? 'Stale connection epoch or connection' : 'Command is not claimable');
+    super(
+      code === 'fenced'
+        ? 'Stale connection epoch or connection'
+        : code === 'capability_pending'
+          ? 'Waiting for a reservation capability probe on this connection'
+          : 'Command is not claimable',
+    );
     this.name = 'ClaimRejectedError';
   }
 }

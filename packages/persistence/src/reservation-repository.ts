@@ -1,6 +1,14 @@
-import type { ReservationState, ReservationEnforcement, ReservationLifecycle, ReservationRepository, ReservationTx, StoredReservation } from '@csms/domain-reservations';
+import type {
+  ReservationEnforcement,
+  ReservationLifecycle,
+  ReservationRepository,
+  ReservationState,
+  ReservationTx,
+  StoredReservation,
+} from '@csms/domain-reservations';
 import { commandTx } from './command-repository.js';
 import { withTransaction, type Pool, type Queryable } from './db.js';
+import { readCapacityFacts, readReservationCapability } from './station-capability-repository.js';
 
 interface Row {
   id: string;
@@ -51,6 +59,11 @@ export function reservationTx(q: Queryable): ReservationTx {
     return rows[0] ? toReservation(rows[0]) : null;
   };
   return {
+    async lockDriverForReservations(driverId) {
+      // An advisory lock, released at COMMIT or ROLLBACK. Only creation takes it, before the station lock (ADR 0009 D14).
+      await q.query('SELECT pg_advisory_xact_lock(hashtextextended($1, 0))', [`reservation-driver:${driverId}`]);
+    },
+
     async lockStationForReservations(stationId) {
       // The short per-station row lock of rule L1, taken first in every reservation transaction (ADR 0009 D14).
       // A new query: lockStation() is not used or changed.
@@ -96,6 +109,42 @@ export function reservationTx(q: Queryable): ReservationTx {
         [driverId],
       );
       return rows.map(toReservation);
+    },
+
+    async listOpenForStation(stationId) {
+      const { rows } = await q.query<Row>(
+        `SELECT ${COLUMNS} FROM operation.reservation
+          WHERE station_id = $1 AND lifecycle IN ('Active', 'Cancelled')
+            AND NOT (lifecycle = 'Cancelled' AND enforcement IN ('Cancelled', 'Rejected'))
+          ORDER BY created_at DESC, id`,
+        [stationId],
+      );
+      return rows.map(toReservation);
+    },
+
+    async list(filter, limit) {
+      const { rows } = await q.query<Row>(
+        `SELECT ${COLUMNS} FROM operation.reservation
+          WHERE ($1::text IS NULL OR station_id = $1) AND ($2::uuid IS NULL OR driver_id = $2::uuid) AND ($3::text IS NULL OR lifecycle = $3)
+          ORDER BY created_at DESC, id LIMIT $4`,
+        [filter.stationId ?? null, filter.driverId ?? null, filter.lifecycle ?? null, limit],
+      );
+      return rows.map(toReservation);
+    },
+
+    async readStationFacts(stationId) {
+      const facts = await readCapacityFacts(q, stationId);
+      if (!facts) return null;
+      const capability = await readReservationCapability(q, stationId);
+      return {
+        protocolVersion: facts.protocolVersion,
+        connectors: facts.connectors,
+        evseConnectors: facts.evseConnectors,
+        occupiedSlotIds: facts.occupiedSlotIds,
+        inventoryObservedAt: facts.observedAt,
+        capability: { support: capability.support, enabled: capability.enabled },
+        capabilityObservedAt: capability.observedAt,
+      };
     },
 
     async enqueueOperation(reservationId, operation, now) {

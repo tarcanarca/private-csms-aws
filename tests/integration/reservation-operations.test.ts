@@ -185,12 +185,23 @@ describe('reservation operations in Control (ADR 0009 D11, D12)', () => {
       ...(body !== undefined && { body: JSON.stringify(body) }),
     });
   interface St { stationId: string; connectionId: string; epoch: number }
-  async function station(): Promise<St> {
+  /** What the gateway reports after probing the station on `connectionId` (ADR 0009 D9). */
+  async function reportProbe(s: St, result: { support: string; enabled: boolean | null } | 'failed' = { support: 'Supported', enabled: null }) {
+    const res = await internal('POST', `/internal/stations/${s.stationId}/reservation-capability`, {
+      connectionId: s.connectionId, ocppVersion: '1.6', ocppMessageId: randomUUID(), probedAt: new Date().toISOString(),
+      result: result === 'failed' ? { outcome: 'Failed', failure: 'timeout' } : { outcome: 'Observed', observation: { ...result, evidence: {} } },
+    });
+    expect(res.status).toBe(200);
+  }
+  /** A connected station. By default its capability probe succeeded on this connection, as a ReserveNow requires (D10). */
+  async function station(over: { probe?: boolean } = {}): Promise<St> {
     const stationId = `RSV-${++n}`;
     await insertStation(db.pool, stationId, 'Accepted', 'hash');
     const connectionId = randomUUID();
     const res = await internal('POST', `/internal/stations/${stationId}/connectivity`, { event: 'connected', connectionId, at: new Date().toISOString() });
-    return { stationId, connectionId, epoch: ((await res.json()) as { connectionEpoch: number }).connectionEpoch };
+    const s = { stationId, connectionId, epoch: ((await res.json()) as { connectionEpoch: number }).connectionEpoch };
+    if (over.probe !== false) await reportProbe(s);
+    return s;
   }
   async function driver(): Promise<{ id: string; token: string }> {
     const { rows } = await db.pool.query<{ id: string; group_token: string }>(`INSERT INTO access.driver (display_name) VALUES ('Res') RETURNING id, group_token`);
@@ -400,6 +411,85 @@ describe('reservation operations in Control (ADR 0009 D11, D12)', () => {
       const res = await internal('POST', `/internal/commands/${(await insertRemoteStop(s)).id}/claim`, claimReq(s));
       expect(res.status).toBe(200);
       expect(await res.json()).toMatchObject({ commandType: 'RemoteStop', reservation: null });
+    });
+  });
+
+  describe('capability gate on ReserveNow (ADR 0009 D10)', () => {
+    const claimRes = (id: string, s: St) => internal('POST', `/internal/commands/${id}/claim`, claimReq(s));
+    const queuedFor = async (stationId: string) =>
+      ((await (await internal('GET', `/internal/stations/${stationId}/commands?state=Queued`)).json()) as { items: Array<{ id: string }> }).items.map((i) => i.id);
+    /** The same station on a new connection, as after a reconnect: new connection id, bumped epoch, no probe yet. */
+    async function reconnect(s: St): Promise<St> {
+      const connectionId = randomUUID();
+      const res = await internal('POST', `/internal/stations/${s.stationId}/connectivity`, { event: 'connected', connectionId, at: new Date(Date.now() + 1_000).toISOString() });
+      return { stationId: s.stationId, connectionId, epoch: ((await res.json()) as { connectionEpoch: number }).connectionEpoch };
+    }
+
+    it('holds a ReserveNow until a probe succeeded on this connection, changing nothing, then lets it through', async () => {
+      const s = await station({ probe: false });
+      const { reservation, commandId } = await reserve(s);
+      const held = await claimRes(commandId, s);
+      expect(held.status).toBe(409);
+      expect(await held.json()).toMatchObject({ error: { code: 'capability_pending' } });
+      expect((await cmd(commandId)).state).toBe('Queued');
+      expect((await db.pool.query('SELECT 1 FROM operation.command_attempt WHERE command_id = $1', [commandId])).rowCount).toBe(0);
+      expect(await rsv(reservation.id)).toMatchObject({ lifecycle: 'Active', enforcement: 'Pending', last_charger_status: null });
+      expect(await queuedFor(s.stationId)).toContain(commandId); // still offered after a reconnect
+      await reportProbe(s);
+      expect(await claim(commandId, s)).toMatchObject({ commandType: 'ReserveNow' });
+    });
+
+    it('a probe on an earlier connection does not count: after a reconnect the station is probed again first', async () => {
+      const first = await station(); // probed on its first connection
+      const { commandId } = await reserve(first);
+      const second = await reconnect(first);
+      expect(second.epoch).toBeGreaterThan(first.epoch);
+      expect(await (await claimRes(commandId, second)).json()).toMatchObject({ error: { code: 'capability_pending' } });
+      await reportProbe(second);
+      expect(await claim(commandId, second)).toMatchObject({ commandType: 'ReserveNow' });
+    });
+
+    it('a failed probe on the new connection keeps the work pending, and the last observation is not trusted for it', async () => {
+      const first = await station();
+      const { commandId } = await reserve(first);
+      const second = await reconnect(first);
+      await reportProbe(second, 'failed');
+      expect(await (await claimRes(commandId, second)).json()).toMatchObject({ error: { code: 'capability_pending' } });
+      expect((await cmd(commandId)).state).toBe('Queued');
+    });
+
+    it('an observation that says Unknown is not a verdict: the work stays pending', async () => {
+      const s = await station({ probe: false });
+      const { commandId } = await reserve(s);
+      await reportProbe(s, { support: 'Unknown', enabled: null });
+      expect(await (await claimRes(commandId, s)).json()).toMatchObject({ error: { code: 'capability_pending' } });
+    });
+
+    it.each([
+      ['Unsupported', { support: 'Unsupported', enabled: null }],
+      ['Supported but disabled', { support: 'Supported', enabled: false }],
+    ])('%s after the reconnect: the reservation is Rejected without any CALL, and the work is not offered again', async (_label, verdict) => {
+      const first = await station();
+      const { reservation, commandId } = await reserve(first);
+      const second = await reconnect(first);
+      await reportProbe(second, verdict);
+      const res = await claimRes(commandId, second);
+      expect(res.status).toBe(409);
+      expect(await res.json()).toMatchObject({ error: { code: 'not_claimable' } });
+      expect(await rsv(reservation.id)).toMatchObject({ lifecycle: 'Active', enforcement: 'Rejected', last_charger_status: 'NotSupported' });
+      expect((await cmd(commandId)).state).toBe('Failed');
+      expect((await db.pool.query('SELECT 1 FROM operation.command_attempt WHERE command_id = $1', [commandId])).rowCount).toBe(0); // nothing was claimed or sent
+      expect(await queuedFor(second.stationId)).not.toContain(commandId);
+      expect(await (await claimRes(commandId, second)).json()).toMatchObject({ error: { code: 'not_claimable' } }); // and a repeat changes nothing
+      expect(await rsv(reservation.id)).toMatchObject({ enforcement: 'Rejected', last_charger_status: 'NotSupported' });
+    });
+
+    it('does not gate a CancelReservation or a remote command', async () => {
+      const s = await station({ probe: false });
+      const { reservation } = await reserve(s);
+      await db.pool.query(`UPDATE operation.reservation SET lifecycle = 'Cancelled', enforcement = 'CancelPending' WHERE id = $1`, [reservation.id]);
+      const { commandId } = await reservations.withTransaction((tx) => tx.enqueueOperation(reservation.id, 'CancelReservation', new Date().toISOString()));
+      expect(await claim(commandId, s)).toMatchObject({ commandType: 'CancelReservation' });
     });
   });
 

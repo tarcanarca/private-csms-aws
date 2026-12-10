@@ -13,7 +13,7 @@ const ok16 = { configurationKey: [{ key: 'SupportedFeatureProfiles', readonly: t
 const var201 = (variable: string, value: string) => ({ attributeStatus: 'Accepted', component: { name: 'ReservationCtrlr' }, variable: { name: variable }, attributeValue: value });
 const ok201 = { getVariableResult: [var201('Available', 'true'), var201('Enabled', 'true'), var201('NonEvseSpecific', 'true')] };
 
-function setup(opts: { protocol?: Subprotocol; open?: boolean; report?: (r: ReservationCapabilityReport) => Promise<ReservationCapabilityResult>; timeoutMs?: number } = {}) {
+function setup(opts: { protocol?: Subprotocol; open?: boolean; report?: (r: ReservationCapabilityReport) => Promise<ReservationCapabilityResult>; timeoutMs?: number; onObserved?: (stationId: string, connectionId: string) => Promise<unknown> } = {}) {
   const logs: string[] = [];
   const logger = createLogger('test', 'trace', new Writable({ write: (c: Buffer, _e, cb) => void (logs.push(c.toString()), cb()) }));
   const sent: string[] = [];
@@ -38,7 +38,7 @@ function setup(opts: { protocol?: Subprotocol; open?: boolean; report?: (r: Rese
   };
   const calls = new OutboundCalls();
   const probe = new ReservationCapabilityProbe({ getConnection: () => local }, reporter, logger, {
-    responseTimeoutMs: opts.timeoutMs ?? 1_000, clock: () => NOW, newMessageId: () => 'p-1', calls,
+    responseTimeoutMs: opts.timeoutMs ?? 1_000, clock: () => NOW, newMessageId: () => 'p-1', calls, ...(opts.onObserved && { onObserved: opts.onObserved }),
   });
   return {
     probe, reporter, reports, sent, logs, calls, connection,
@@ -132,5 +132,38 @@ describe('ReservationCapabilityProbe', () => {
     const t = setup();
     await answered(t, { configurationKey: [{ key: 'SupportedFeatureProfiles', readonly: true, value: 'SECRETVALUE,Reservation' }, { key: 'ReserveConnectorZeroSupported', readonly: true, value: 'true' }] });
     expect(t.logs.join('')).not.toMatch(/SECRETVALUE|SupportedFeatureProfiles/);
+  });
+});
+
+describe('ReservationCapabilityProbe offers waiting work after an observation (ADR 0009 D10)', () => {
+  it('calls onObserved with the station and connection once Control recorded an observed result', async () => {
+    const onObserved = vi.fn(async () => undefined);
+    const t = setup({ onObserved });
+    await answered(t, ok16);
+    expect(onObserved).toHaveBeenCalledExactlyOnceWith('CS-1', CONN);
+    expect(t.reporter.reportReservationCapability.mock.invocationCallOrder[0]!).toBeLessThan(onObserved.mock.invocationCallOrder[0]!);
+  });
+  it('does not call it for a failed probe, a gone connection or a failed report', async () => {
+    const failed = vi.fn(async () => undefined);
+    const t1 = setup({ onObserved: failed, timeoutMs: 20 });
+    await t1.probe.probe('CS-1', CONN); // nobody answers: timeout
+    const gone = vi.fn(async () => undefined);
+    const t2 = setup({ onObserved: gone });
+    t2.drop();
+    await t2.probe.probe('CS-1', CONN);
+    const unreported = vi.fn(async () => undefined);
+    const t3 = setup({ onObserved: unreported, report: async () => { throw new Error('control down'); } });
+    await answered(t3, ok16);
+    expect(failed).not.toHaveBeenCalled();
+    expect(gone).not.toHaveBeenCalled();
+    expect(unreported).not.toHaveBeenCalled();
+  });
+  it('never throws when onObserved fails, and only logs it', async () => {
+    const t = setup({ onObserved: async () => { throw new Error('listing failed'); } });
+    await expect(answered(t, ok16)).resolves.toBeUndefined();
+    expect(t.logs.join('')).toContain('could not be offered');
+  });
+  it('works without onObserved', async () => {
+    await expect(answered(setup(), ok16)).resolves.toBeUndefined();
   });
 });

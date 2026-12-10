@@ -56,7 +56,15 @@ interface Row {
  */
 export async function applyReservationOperationResult(
   q: Queryable,
-  input: { reservationId: string; operation: ReservationOperation; outcome: CommandOutcomeKind; detail?: string | null; now: string },
+  input: {
+    reservationId: string;
+    operation: ReservationOperation;
+    outcome: CommandOutcomeKind;
+    detail?: string | null;
+    /** Overrides the word derived from the outcome. Only for a decision made without a CALL (`NotSupported`). */
+    chargerStatus?: ReservationChargerStatus;
+    now: string;
+  },
 ): Promise<boolean> {
   const result = toCallResult(input.outcome);
   for (let i = 0; i < MAX_VERSION_RETRIES; i++) {
@@ -70,7 +78,7 @@ export async function applyReservationOperationResult(
       `UPDATE operation.reservation
           SET lifecycle = $2, enforcement = $3, last_charger_status = $4, row_version = row_version + 1, updated_at = $6::timestamptz
         WHERE id = $1 AND row_version = $5`,
-      [input.reservationId, next.lifecycle, next.enforcement, chargerStatusOf(input.outcome, input.detail), current.row_version, input.now],
+      [input.reservationId, next.lifecycle, next.enforcement, input.chargerStatus ?? chargerStatusOf(input.outcome, input.detail), current.row_version, input.now],
     );
     if ((updated.rowCount ?? 0) > 0) return true;
   }

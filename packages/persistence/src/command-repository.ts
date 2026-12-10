@@ -181,6 +181,44 @@ export function commandTx(q: Queryable): CommandTx {
     return (rowCount ?? 0) > 0;
   }
 
+  /**
+   * ADR 0009 D10: a ReserveNow is sent only on a connection whose capability probe succeeded, and only if the station still
+   * supports and enables reservations. Runs under the claim's station lock, before the claim UPDATE.
+   * - `open`: go on to the claim. Also the answer for a command or reservation the UPDATE will refuse on its own conditions.
+   * - `capability_pending`: no successful probe on this connection yet (or its answer was `Unknown`). Nothing changes.
+   * - `not_claimable`: the probe says reservations are unsupported or disabled. Without any CALL the reservation becomes
+   *   Rejected (`NotSupported`) and the command Failed, so neither is offered again.
+   */
+  async function gateReserveNow(
+    commandId: string,
+    reservationId: string,
+    stationId: string,
+    connectionId: string,
+    now: string,
+  ): Promise<'open' | 'capability_pending' | 'not_claimable'> {
+    const cmd = await q.query<{ state: string; row_version: number; expires_at: Date }>(
+      'SELECT state, row_version, expires_at FROM operation.remote_command WHERE id = $1',
+      [commandId],
+    );
+    const c = cmd.rows[0];
+    if (!c || c.state !== 'Queued' || c.expires_at.getTime() <= new Date(now).getTime()) return 'open';
+    const rsv = await q.query<{ lifecycle: string; enforcement: string }>(
+      'SELECT lifecycle, enforcement FROM operation.reservation WHERE id = $1',
+      [reservationId],
+    );
+    if (rsv.rows[0]?.lifecycle !== 'Active' || rsv.rows[0].enforcement !== 'Pending') return 'open';
+    const cap = await q.query<{ support: string; enabled: boolean | null; observed_connection_id: string | null }>(
+      'SELECT support, enabled, observed_connection_id FROM station.reservation_capability WHERE station_id = $1',
+      [stationId],
+    );
+    const k = cap.rows[0];
+    if (!k || k.observed_connection_id !== connectionId || k.support === 'Unknown') return 'capability_pending';
+    if (k.support === 'Supported' && k.enabled !== false) return 'open';
+    await applyReservationOperationResult(q, { reservationId, operation: 'ReserveNow', outcome: 'Rejected', chargerStatus: 'NotSupported', now });
+    await updateState(commandId, 'Failed', c.row_version, now);
+    return 'not_claimable';
+  }
+
   return {
     async insertCommand(command: NewCommand, now: string) {
       const { rows } = await q.query<CommandRow>(
@@ -276,8 +314,8 @@ export function commandTx(q: Queryable): CommandTx {
     },
 
     async claim(commandId: string, input: ClaimInput, now: string): Promise<ClaimResult> {
-      const target = await q.query<{ station_id: string }>(
-        'SELECT station_id FROM operation.remote_command WHERE id = $1',
+      const target = await q.query<{ station_id: string; command_type: string; reservation_id: string | null }>(
+        'SELECT station_id, command_type, reservation_id FROM operation.remote_command WHERE id = $1',
         [commandId],
       );
       if (!target.rows[0]) return { kind: 'not_claimable' };
@@ -289,6 +327,10 @@ export function commandTx(q: Queryable): CommandTx {
       const s = station.rows[0];
       if (!s || Number(s.connection_epoch) !== input.connectionEpoch || s.connected_connection_id !== input.connectionId) {
         return { kind: 'fenced' };
+      }
+      if (target.rows[0].command_type === 'ReserveNow' && target.rows[0].reservation_id) {
+        const gate = await gateReserveNow(commandId, target.rows[0].reservation_id, target.rows[0].station_id, input.connectionId, now);
+        if (gate !== 'open') return { kind: gate };
       }
       // The raw idTag leaves Control exactly once, in this response (ADR 0008 D5a, review finding 1). The same
       // statement reads the payload (`prev`, the row as it was before the UPDATE) and replaces it with '{}', so no

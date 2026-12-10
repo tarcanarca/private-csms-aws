@@ -1,6 +1,7 @@
 import type { DriverView, IdTagView, StartTransactionRequest } from '@csms/contracts';
 import { IdTagHasher, type AccessRepository } from '@csms/domain-access';
 import type { NewSession, OutboxEvent, SessionRecord, SessionRepository, SessionStartObserved, SessionTx } from '@csms/domain-sessions';
+import { INITIAL_STATE, type ReservationRepository, type StoredReservation } from '@csms/domain-reservations';
 import { describe, expect, it } from 'vitest';
 import { AccessService } from './access-service.js';
 import { SessionService } from './session-service.js';
@@ -103,5 +104,37 @@ describe('SessionService.startTransaction (in-memory repository)', () => {
     await expect(service.startTransaction(req())).rejects.toThrow();
     expect(repo.sessions).toHaveLength(0);
     expect(repo.outbox).toHaveLength(0);
+  });
+});
+
+describe('StartTransaction group token (ADR 0009 D6)', () => {
+  const DRIVER = '0a1b2c3d-4e5f-4a6b-8c7d-8e9f0a1b2c3d';
+  const TOKEN = '4A6B8C7D8E9F0A1B2C3D';
+  const reservation = (over: Partial<StoredReservation> = {}): StoredReservation => ({
+    id: 'r1', requestIdempotencyKey: 'k', stationId: 'CP1', driverId: DRIVER, driverGroupToken: TOKEN, wireReservationId: 1, state: INITIAL_STATE,
+    expiresAt: new Date(Date.now() + 3_600_000).toISOString(), availabilityBasis: 'live', availabilityObservedAt: null, lastChargerStatus: null,
+    consumedSessionId: null, rowVersion: 1, createdAt: new Date().toISOString(), updatedAt: new Date().toISOString(), ...over,
+  });
+  const withReservation = (rows: StoredReservation[], accepted = true) => {
+    const reservations = { withTransaction: async (work: (tx: unknown) => unknown) => work({ listOpenForDriver: async () => rows }) } as unknown as ReservationRepository;
+    const repo = new FakeSessions();
+    return { repo, service: new SessionService(repo, new AccessService(accessRepo(accepted), new IdTagHasher('p'.repeat(32)), { reservations })) };
+  };
+
+  it('answers with the driver group token when the driver has a usable reservation at the station', async () => {
+    const { service } = withReservation([reservation()]);
+    expect(await service.startTransaction(req())).toMatchObject({ authorizationStatus: 'Accepted', driverGroupToken: TOKEN });
+  });
+  it('answers exactly as before without a reservation, at another station, or for a refused tag', async () => {
+    expect(Object.keys(await withReservation([]).service.startTransaction(req()))).not.toContain('driverGroupToken');
+    expect(Object.keys(await withReservation([reservation({ stationId: 'CP2' })]).service.startTransaction(req()))).not.toContain('driverGroupToken');
+    const refused = await withReservation([reservation()], false).service.startTransaction(req());
+    expect(refused.authorizationStatus).toBe('Invalid');
+    expect(Object.keys(refused)).not.toContain('driverGroupToken');
+  });
+  it('a resend returns the same transaction id, and the token again while the reservation is usable', async () => {
+    const { service } = withReservation([reservation()]);
+    const first = await service.startTransaction(req());
+    expect(await service.startTransaction(req({ ocppMessageId: 'm2' }))).toEqual(first);
   });
 });

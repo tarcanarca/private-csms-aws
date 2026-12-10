@@ -1,5 +1,5 @@
 import { describe, expect, it } from 'vitest';
-import { assertValidResponsePayload, OcppCallError, validateRequestPayload } from '@csms/ocpp-1.6';
+import { assertValidResponsePayload, fromAuthorizeDecision, fromStartTransactionDecision, OcppCallError, validateRequestPayload } from '@csms/ocpp-1.6';
 
 const code = (fn: () => void): string | undefined => {
   try {
@@ -84,6 +84,18 @@ describe('Authorize (OCA 1.6 schema)', () => {
       expect(code(() => assertValidResponsePayload('Authorize', { idTagInfo: { status } }))).toBeUndefined();
     }
     expect(code(() => assertValidResponsePayload('Authorize', { idTagInfo: { status: 'Maybe' } }))).toBe('InternalError');
+  });
+  it('a driver group token goes out as parentIdTag, 20 characters at most (ADR 0009 D6, D8)', () => {
+    const token = '4A6B8C7D8E9F0A1B2C3D';
+    expect(fromAuthorizeDecision({ status: 'Accepted', driverGroupToken: token })).toEqual({ idTagInfo: { status: 'Accepted', parentIdTag: token } });
+    expect(fromAuthorizeDecision({ status: 'Accepted' })).toEqual({ idTagInfo: { status: 'Accepted' } });
+    expect(fromStartTransactionDecision({ transactionId: 7, authorizationStatus: 'Accepted', driverGroupToken: token })).toEqual({
+      transactionId: 7, idTagInfo: { status: 'Accepted', parentIdTag: token },
+    });
+    expect(fromStartTransactionDecision({ transactionId: 7, authorizationStatus: 'Invalid' })).toEqual({ transactionId: 7, idTagInfo: { status: 'Invalid' } });
+    expect(code(() => assertValidResponsePayload('Authorize', fromAuthorizeDecision({ status: 'Accepted', driverGroupToken: token })))).toBeUndefined();
+    expect(code(() => assertValidResponsePayload('StartTransaction', fromStartTransactionDecision({ transactionId: 7, authorizationStatus: 'Accepted', driverGroupToken: token })))).toBeUndefined();
+    expect(code(() => assertValidResponsePayload('Authorize', { idTagInfo: { status: 'Accepted', parentIdTag: `${token}0` } }))).toBe('InternalError');
     expect(code(() => assertValidResponsePayload('Authorize', {}))).toBe('InternalError');
   });
 });

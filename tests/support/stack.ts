@@ -51,7 +51,12 @@ export function gatewayConfig(over: Partial<GatewayConfig> & { controlBaseUrl: s
 
 export async function startControl(
   pool: Pool,
-  opts: { logger?: Logger; commandTimings?: Partial<CommandTimings> } = {},
+  opts: {
+    logger?: Logger;
+    commandTimings?: Partial<CommandTimings>;
+    /** Creating reservations is off by default, like in production (ADR 0009 D15). */
+    reservations?: { enabled?: boolean; expiryMinSeconds?: number; expiryMaxSeconds?: number };
+  } = {},
 ): Promise<{ app: FastifyInstance; url: string }> {
   const app = buildApp({
     pool,
@@ -62,6 +67,9 @@ export async function startControl(
       policy: { heartbeatIntervalSeconds: 300, retryIntervalSeconds: 60 },
       idTagPepper: TEST_PEPPER,
       commandTimings: { ...DEFAULT_COMMAND_TIMINGS, ...opts.commandTimings },
+      reservationsEnabled: opts.reservations?.enabled ?? false,
+      ...(opts.reservations?.expiryMinSeconds !== undefined && { reservationExpiryMinSeconds: opts.reservations.expiryMinSeconds }),
+      ...(opts.reservations?.expiryMaxSeconds !== undefined && { reservationExpiryMaxSeconds: opts.reservations.expiryMaxSeconds }),
     },
   });
   await app.listen({ port: 0, host: '127.0.0.1' });
@@ -116,7 +124,11 @@ export async function startGateway(
     calls,
   });
   if (opts.probe) {
-    const probe = new ReservationCapabilityProbe(server, control, log, { responseTimeoutMs: config.reservationProbeTimeoutMs, calls });
+    const probe = new ReservationCapabilityProbe(server, control, log, {
+      responseTimeoutMs: config.reservationProbeTimeoutMs,
+      calls,
+      onObserved: (stationId) => delivery.deliverQueued(stationId),
+    });
     hooks.onBootAccepted = (stationId, connectionId) => void probe.probe(stationId, connectionId);
   }
   ownership?.bindDelivery(delivery);

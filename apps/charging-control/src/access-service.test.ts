@@ -7,6 +7,7 @@ import {
   type StoredAuthorizationEvidence,
   type TagForAuthorization,
 } from '@csms/domain-access';
+import { INITIAL_STATE, type ReservationRepository, type ReservationState, type StoredReservation } from '@csms/domain-reservations';
 import { describe, expect, it, vi } from 'vitest';
 import { AccessService } from './access-service.js';
 
@@ -153,5 +154,56 @@ describe('Authorize evidence (ADR 0009 D7)', () => {
     expect(await service.invalidateEvidence('CP1', CONN)).toBe(1);
     expect(rows.map((r) => r.invalidatedAt !== null)).toEqual([true, false]);
     expect(await setup(ok).service.invalidateEvidence('CP1', CONN)).toBe(0);
+  });
+});
+
+describe('driver group token in Authorize (ADR 0009 D6)', () => {
+  const held = (over: Partial<StoredReservation> = {}): StoredReservation => ({
+    id: 'r1', requestIdempotencyKey: 'k', stationId: 'CP1', driverId: DRIVER.driverId, driverGroupToken: DRIVER.driverGroupToken, wireReservationId: 1,
+    state: INITIAL_STATE, expiresAt: '2027-01-01T11:00:00Z', availabilityBasis: 'live', availabilityObservedAt: null, lastChargerStatus: null,
+    consumedSessionId: null, rowVersion: 1, createdAt: NOW.toISOString(), updatedAt: NOW.toISOString(), ...over,
+  });
+  const withReservations = (rows: StoredReservation[], tag: TagForAuthorization | null = ok) => {
+    const listOpenForDriver = vi.fn(async () => rows);
+    const reservations = { withTransaction: async (work: (tx: unknown) => unknown) => work({ listOpenForDriver }) } as unknown as ReservationRepository;
+    const repo: AccessRepository = {
+      findTagForAuthorization: async () => tag, createDriver: async () => ({}) as DriverView, getDriver: async () => null, listDrivers: async () => [],
+      setDriverActive: async () => ({}) as DriverView, enrolTag: async () => ({}) as IdTagView, listTags: async () => [], setTagBlocked: async () => ({}) as IdTagView,
+    };
+    return { listOpenForDriver, service: new AccessService(repo, new IdTagHasher('p'.repeat(32)), { reservations, clock: () => NOW }) };
+  };
+  const at = (state: ReservationState): StoredReservation => held({ state });
+
+  it('adds the token for a driver with a reservation a session can still use at this station', async () => {
+    for (const state of [{ lifecycle: 'Active', enforcement: 'Pending' }, { lifecycle: 'Active', enforcement: 'Confirmed' }, { lifecycle: 'Active', enforcement: 'Unknown' }] as const) {
+      expect(await withReservations([at(state)]).service.authorize(request())).toEqual({ status: 'Accepted', driverGroupToken: DRIVER.driverGroupToken });
+    }
+  });
+  it('adds nothing when there is no usable reservation here: another station, refused, cancelled, consumed, expired, or none', async () => {
+    const none: StoredReservation[][] = [
+      [],
+      [held({ stationId: 'CP2' })],
+      [at({ lifecycle: 'Active', enforcement: 'Rejected' })],
+      [at({ lifecycle: 'Cancelled', enforcement: 'CancelPending' })],
+      [at({ lifecycle: 'Consumed', enforcement: 'Confirmed' })],
+      [held({ expiresAt: NOW.toISOString() })],
+    ];
+    for (const rows of none) expect(await withReservations(rows).service.authorize(request())).toEqual({ status: 'Accepted' });
+  });
+  it('never gives a token to a tag that is refused, and does not even look at reservations for it', async () => {
+    for (const tag of [null, { ...ok, blocked: true }, { ...ok, driverActive: false }]) {
+      const t = withReservations([held()], tag);
+      expect(await t.service.authorize(request())).toEqual({ status: 'Invalid' });
+      expect(t.listOpenForDriver).not.toHaveBeenCalled();
+    }
+  });
+  it('does not look at reservations for a token type that is not looked up', async () => {
+    const t = withReservations([held()]);
+    expect(await t.service.authorize(request({ ocppVersion: '2.0.1', idTokenType: 'KeyCode' }))).toEqual({ status: 'Invalid' });
+    expect(t.listOpenForDriver).not.toHaveBeenCalled();
+  });
+  it('without a reservation repository no decision carries a token', async () => {
+    expect(await setup(ok).service.authorize(request())).toEqual({ status: 'Accepted' });
+    expect(await setup(ok).service.groupTokenFor('CP1', { id: DRIVER.driverId, groupToken: DRIVER.driverGroupToken })).toBeUndefined();
   });
 });

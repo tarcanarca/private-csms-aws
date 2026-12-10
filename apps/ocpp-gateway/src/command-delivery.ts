@@ -20,7 +20,7 @@ export type DeliveryResult =
   | {
       delivered: false;
       commandId: string;
-      reason: 'no_local_connection' | 'no_epoch' | 'fenced' | 'not_claimable' | 'control_unavailable' | 'local_validation';
+      reason: 'no_local_connection' | 'no_epoch' | 'fenced' | 'not_claimable' | 'capability_pending' | 'control_unavailable' | 'local_validation';
     };
 
 export interface CommandDeliveryOptions {
