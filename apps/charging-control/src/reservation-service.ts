@@ -183,8 +183,10 @@ export class ReservationService {
           driverId: req.driverId,
           driverGroupToken: deriveDriverGroupToken(req.driverId),
           expiresAt: expiresAt.toISOString(),
-          // When the station is not online, the capacity and capability are what it last reported (D10).
-          availabilityBasis: isOnline(station.lastSeenAt, now, this.policy) ? 'live' : 'last_known',
+          // When the station is not online, the capacity and capability are what it last reported (D10). Online means
+          // connected now (read under the station lock) and seen recently. A disconnect report refreshes last_seen_at, so
+          // the time alone would call a station that just dropped `live`.
+          availabilityBasis: facts.connected && isOnline(station.lastSeenAt, now, this.policy) ? 'live' : 'last_known',
           availabilityObservedAt: oldest(facts.inventoryObservedAt, facts.capabilityObservedAt),
         },
         now.toISOString(),

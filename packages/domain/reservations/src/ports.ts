@@ -48,6 +48,11 @@ export type NewReservation = Pick<
 export interface StationReservationFacts {
   /** From the last accepted boot. Null before the first one, and then there are no slots. */
   protocolVersion: '1.6' | '2.0.1' | null;
+  /**
+   * Control has a current connection for the station (`connected_connection_id`). False once its disconnect was recorded.
+   * A recent `last_seen_at` alone is not enough for a `live` admission: the disconnect report itself sets it.
+   */
+  connected: boolean;
   connectors: Connector16[];
   evseConnectors: EvseConnector201[];
   /** Ids of slots with an Active session: 1.6 connector ids, or 2.0.1 EVSE ids. */

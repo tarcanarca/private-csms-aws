@@ -28,6 +28,7 @@ const IN_HOUR = new Date(NOW.getTime() + 3_600_000).toISOString();
 
 const facts = (over: Partial<StationReservationFacts> = {}): StationReservationFacts => ({
   protocolVersion: '1.6',
+  connected: true,
   connectors: [{ connectorId: 1, status: 'Available' }, { connectorId: 2, status: 'Available' }],
   evseConnectors: [],
   occupiedSlotIds: [],
@@ -200,6 +201,12 @@ describe('ReservationService.create (ADR 0009 D4, D10)', () => {
     const edge = setup({ station: station({ lastSeenAt: new Date(NOW.getTime() - 2 * 300_000).toISOString() }) });
     expect((await edge.service.create('CS-1', 'k', req())).reservation.availabilityBasis).toBe('live');
     expect((await setup({ station: station({ lastSeenAt: null }) }).service.create('CS-1', 'k', req())).reservation.availabilityBasis).toBe('last_known');
+  });
+
+  it('records last_known for a station whose disconnect was recorded, however recently it was seen', async () => {
+    // The disconnect report itself sets last_seen_at to the disconnect time, so a station that just dropped looks fresh.
+    const t = setup({ facts: facts({ connected: false }), station: station({ lastSeenAt: NOW.toISOString() }) });
+    expect((await t.service.create('CS-1', 'k', req())).reservation.availabilityBasis).toBe('last_known');
   });
 
   it('records the older of the inventory and capability observation times', async () => {

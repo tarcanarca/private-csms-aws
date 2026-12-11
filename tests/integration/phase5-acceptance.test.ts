@@ -179,6 +179,9 @@ describe('Phase 5 acceptance: station reservations, offline first, on both proto
       c.close();
       await c.closed;
       await vi.waitFor(async () => expect(await leaseOwner(stationId)).toBeNull(), WAIT);
+      // Wait until Control recorded the disconnect: the disconnect report sets last_seen_at, so backdating before it
+      // arrives would be undone (it was the cause of a flaky 'live' here).
+      await vi.waitFor(async () => expect((await db.pool.query('SELECT 1 FROM station.station WHERE station_id = $1 AND connected_connection_id IS NULL', [stationId])).rowCount).toBe(1), WAIT);
       await db.pool.query(`UPDATE station.station SET last_seen_at = now() - interval '1 hour' WHERE station_id = $1`, [stationId]);
 
       const d = await newDriver();

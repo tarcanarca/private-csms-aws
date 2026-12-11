@@ -136,8 +136,13 @@ export function reservationTx(q: Queryable): ReservationTx {
       const facts = await readCapacityFacts(q, stationId);
       if (!facts) return null;
       const capability = await readReservationCapability(q, stationId);
+      const conn = await q.query<{ connected: boolean }>(
+        'SELECT connected_connection_id IS NOT NULL AS connected FROM station.station WHERE station_id = $1',
+        [stationId],
+      );
       return {
         protocolVersion: facts.protocolVersion,
+        connected: conn.rows[0]?.connected ?? false,
         connectors: facts.connectors,
         evseConnectors: facts.evseConnectors,
         occupiedSlotIds: facts.occupiedSlotIds,
