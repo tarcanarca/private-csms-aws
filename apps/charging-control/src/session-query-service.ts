@@ -73,5 +73,6 @@ function view(s: StoredSession, energyWh: number | null): SessionView {
     meterStopWh: s.stop?.meterStopWh ?? null,
     energyWh,
     stopReason: s.stop?.reason ?? null,
+    reservationId: s.reservationId,
   };
 }

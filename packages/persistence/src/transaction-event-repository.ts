@@ -11,6 +11,7 @@ import type {
   TransactionEventTx,
 } from '@csms/domain-sessions';
 import { commandObservations } from './command-repository.js';
+import { reservationObservations } from './reservation-observations.js';
 import { withTransaction, type Pool, type Queryable } from './db.js';
 import { insertMeterSamples } from './meter-samples.js';
 import { appendOutbox } from './session-repository.js';
@@ -43,9 +44,12 @@ function toSession201(r: Session201Row): Session201 {
 /** Exported so the inbound repository can offer the same operations inside its own transaction (ADR 0007 T11). */
 export function transactionEventTx(q: Queryable): TransactionEventTx {
   const commands = commandObservations(q);
+  const reservations = reservationObservations(q);
   return {
     observeSessionStarted: (o, window, now) => commands.observeSessionStarted(o, window, now),
     observeSessionEnded: (o, now) => commands.observeSessionEnded(o, now),
+    lockStationForSessionStart: (stationId) => reservations.lockStationForSessionStart(stationId),
+    observeReservationStart: (o) => reservations.observeReservationStart(o),
     async lockStream(stationId, transactionId): Promise<StreamState> {
       await q.query(
         `INSERT INTO session.transaction_stream (station_id, transaction_id) VALUES ($1, $2) ON CONFLICT DO NOTHING`,

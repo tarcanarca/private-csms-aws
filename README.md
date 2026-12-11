@@ -42,7 +42,9 @@ evidence, and the gateway probes each accepted station for reservation support (
 (`POST /api/v1/stations/:stationId/reservations`, off unless `RESERVATIONS_ENABLED=true`): the `ReserveNow` goes out after a
 capability probe on the current connection and the driver's RFID gets the group token as `parentIdTag` (1.6) or
 `groupIdToken` (2.0.1). A 2.0.1 station cannot be reserved until it answers the unverified variable
-`ReservationCtrlr.NonEvseSpecific`. Consumption by a started session, and cancellation and expiry are not built yet. Offline RFID authorization lists and
+`ReservationCtrlr.NonEvseSpecific`. A started session consumes the driver's reservation, operators can cancel
+(`POST /api/v1/reservations/:id/cancel`), and the Coordinator's sweep closes expired reservations. Phase 5 is built; ADR 0009
+stays Proposed and real-station use waits for its open protocol items. Offline RFID authorization lists and
 Driver API authentication are deferred. Phases 6 and later are **not built yet**. See ADR 0001, ADR 0006, ADR 0007,
 ADR 0008 and ADR 0009.
 

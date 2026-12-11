@@ -1,6 +1,15 @@
 import type { DriverView, IdTagView, StartTransactionRequest } from '@csms/contracts';
 import { IdTagHasher, type AccessRepository } from '@csms/domain-access';
-import type { NewSession, OutboxEvent, SessionRecord, SessionRepository, SessionStartObserved, SessionTx } from '@csms/domain-sessions';
+import type {
+  NewSession,
+  OutboxEvent,
+  ReservationStartObserved,
+  ReservationStartResult,
+  SessionRecord,
+  SessionRepository,
+  SessionStartObserved,
+  SessionTx,
+} from '@csms/domain-sessions';
 import { INITIAL_STATE, type ReservationRepository, type StoredReservation } from '@csms/domain-reservations';
 import { describe, expect, it } from 'vitest';
 import { AccessService } from './access-service.js';
@@ -10,14 +19,21 @@ class FakeSessions implements SessionRepository {
   sessions: SessionRecord[] = [];
   outbox: OutboxEvent[] = [];
   observed: SessionStartObserved[] = [];
+  /** Every call that reached the transaction, in order: the lock order of ADR 0009 D14 can be asserted on it. */
+  calls: string[] = [];
+  reservationStarts: ReservationStartObserved[] = [];
+  reservationResult: ReservationStartResult = { outcome: 'none', reason: 'no_reservation', anomaly: false };
   failCommit = false;
   private nextTx = 1;
   async withTransaction<T>(work: (tx: SessionTx) => Promise<T>): Promise<T> {
     const staged: { s: SessionRecord[]; o: OutboxEvent[]; obs: SessionStartObserved[] } = { s: [], o: [], obs: [] };
     const key = (s: NewSession) => `${s.stationId}|${s.connectorId}|${s.idTagHash}|${s.startedAt}|${s.meterStartWh}`;
     const tx: SessionTx = {
-      ensureConnector: async () => undefined,
+      lockStationForSessionStart: async (st) => void this.calls.push(`lockStation:${st}`),
+      observeReservationStart: async (o) => (this.calls.push('observeReservation'), this.reservationStarts.push(o), this.reservationResult),
+      ensureConnector: async () => void this.calls.push('ensureConnector'),
       insertSessionIfAbsent: async (s) => {
+        this.calls.push('insertSession');
         if ([...this.sessions, ...staged.s].some((x) => key(x) === key(s))) return null;
         const rec: SessionRecord = { ...s, id: `s${this.nextTx}`, transactionId: this.nextTx++, state: 'Active', rowVersion: 1 };
         staged.s.push(rec);
@@ -136,5 +152,57 @@ describe('StartTransaction group token (ADR 0009 D6)', () => {
     const { service } = withReservation([reservation()]);
     const first = await service.startTransaction(req());
     expect(await service.startTransaction(req({ ocppMessageId: 'm2' }))).toEqual(first);
+  });
+});
+
+describe('StartTransaction consumes a reservation (ADR 0009 D13, D14)', () => {
+  const DRIVER = '0a1b2c3d-4e5f-4a6b-8c7d-8e9f0a1b2c3d';
+  it('takes the station lock before anything else, then offers the new session to reservations once', async () => {
+    const { repo, service } = setup();
+    await service.startTransaction(req({ reservationId: 42 }));
+    expect(repo.calls).toEqual(['lockStation:CP1', 'ensureConnector', 'insertSession', 'observeReservation']);
+    expect(repo.reservationStarts).toEqual([
+      expect.objectContaining({ stationId: 'CP1', sessionId: 's1', driverId: DRIVER, evidenceConnectionId: null, wireReservationId: 42 }),
+    ]);
+  });
+  it('names no wire reservation id when the station sent none, and no driver for a tag that was not accepted', async () => {
+    const accepted = setup();
+    await accepted.service.startTransaction(req());
+    expect(accepted.repo.reservationStarts[0]).toMatchObject({ driverId: DRIVER, wireReservationId: null });
+    const refused = setup(false);
+    await refused.service.startTransaction(req());
+    expect(refused.repo.reservationStarts[0]).toMatchObject({ driverId: null });
+  });
+  it('a resend takes the lock but offers nothing again, so nothing is consumed twice', async () => {
+    const { repo, service } = setup();
+    await service.startTransaction(req());
+    repo.calls.length = 0;
+    await service.startTransaction(req({ ocppMessageId: 'm2' }));
+    expect(repo.calls).toEqual(['lockStation:CP1', 'ensureConnector', 'insertSession']);
+    expect(repo.reservationStarts).toHaveLength(1);
+  });
+  it('a start that could not use its reservation still succeeds, and only a privacy-safe anomaly is logged', async () => {
+    const warnings: Array<Record<string, unknown>> = [];
+    const repo = new FakeSessions();
+    repo.reservationResult = { outcome: 'none', reason: 'driver_mismatch', anomaly: true };
+    const service = new SessionService(repo, new AccessService(accessRepo(true), new IdTagHasher('p'.repeat(32))), { warn: (o: Record<string, unknown>) => void warnings.push(o), info: () => undefined });
+    await expect(service.startTransaction(req({ reservationId: 7 }))).resolves.toMatchObject({ authorizationStatus: 'Accepted' });
+    expect(warnings).toEqual([{ stationId: 'CP1', sessionId: 's1', reason: 'driver_mismatch' }]);
+    expect(JSON.stringify(warnings)).not.toContain('TAG');
+    const quiet: Array<unknown> = [];
+    repo.reservationResult = { outcome: 'none', reason: 'no_reservation', anomaly: false };
+    const calm = new SessionService(repo, new AccessService(accessRepo(true), new IdTagHasher('p'.repeat(32))), { warn: (o: unknown) => void quiet.push(o), info: () => undefined });
+    await calm.startTransaction(req({ meterStartWh: 999 }));
+    expect(quiet).toEqual([]);
+  });
+});
+
+describe('StartTransaction answer after it consumed the reservation (ADR 0009 D6, D13)', () => {
+  it('still carries the driver group token, although the reservation is no longer usable once consumed', async () => {
+    const repo = new FakeSessions();
+    repo.reservationResult = { outcome: 'consumed', reservationId: 'r1', evidence: 'wireReservationId' };
+    // No reservation repository at all: the token can only come from the consumption itself.
+    const service = new SessionService(repo, new AccessService(accessRepo(true), new IdTagHasher('p'.repeat(32))));
+    expect(await service.startTransaction(req({ reservationId: 3 }))).toMatchObject({ authorizationStatus: 'Accepted', driverGroupToken: '4A6B8C7D8E9F0A1B2C3D' });
   });
 });

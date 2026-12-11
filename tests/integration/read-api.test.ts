@@ -38,7 +38,7 @@ describe('Operator read API: sessions and connectors', () => {
     expect(all.items[0]).toEqual({
       id: expect.any(String), ocppVersion: '1.6', transactionId: ids[2], stationId: 'READ-1', evseId: null, connectorId: 3,
       idTagHint: '****DTAG', authorizationStatus: 'Invalid', state: 'Active', completeness: 'Active',
-      startedAt: '2026-12-02T10:02:00.000Z', stoppedAt: null, meterStartWh: 100, meterStopWh: null, energyWh: null, stopReason: null,
+      startedAt: '2026-12-02T10:02:00.000Z', stoppedAt: null, meterStartWh: 100, meterStopWh: null, energyWh: null, stopReason: null, reservationId: null,
     });
     // Keyset pagination over (startedAt, id) across pages.
     const p1 = await get('stationId=READ-1&limit=2');

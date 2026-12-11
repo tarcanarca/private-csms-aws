@@ -13,6 +13,7 @@ import { describe, expect, it, vi } from 'vitest';
 import {
   ConflictingReservationKeyError,
   REFUSAL_HTTP,
+  ReservationNotCancellableError,
   ReservationRefusedError,
   ReservationService,
   toReservationView,
@@ -27,6 +28,7 @@ const IN_HOUR = new Date(NOW.getTime() + 3_600_000).toISOString();
 
 const facts = (over: Partial<StationReservationFacts> = {}): StationReservationFacts => ({
   protocolVersion: '1.6',
+  connected: true,
   connectors: [{ connectorId: 1, status: 'Available' }, { connectorId: 2, status: 'Available' }],
   evseConnectors: [],
   occupiedSlotIds: [],
@@ -46,6 +48,10 @@ function memory(initial: { facts?: StationReservationFacts | null; existing?: St
   let rows: StoredReservation[] = [...(initial.existing ?? [])];
   let enqueued: Array<{ reservationId: string; operation: string }> = [];
   const calls: string[] = [];
+  /** Reservations whose ReserveNow was claimed, and the ones whose unsent ReserveNow was abandoned. */
+  const claimed = new Set<string>();
+  const abandoned: string[] = [];
+  const state = { failNextSetState: 0 };
   let seq = 0;
   const stationFacts = initial.facts === undefined ? facts() : initial.facts;
   const tx: ReservationTx = {
@@ -69,7 +75,24 @@ function memory(initial: { facts?: StationReservationFacts | null; existing?: St
     list: async (f, limit) => rows.filter((r) => (!f.stationId || r.stationId === f.stationId) && (!f.driverId || r.driverId === f.driverId)).slice(0, limit),
     readStationFacts: async () => stationFacts,
     enqueueOperation: async (reservationId, operation) => (calls.push(`enqueue:${operation}`), enqueued.push({ reservationId, operation }), { commandId: `c${enqueued.length}`, created: true }),
-    setState: async () => true,
+    setState: async (id, next, version, now) => {
+      if (state.failNextSetState > 0) {
+        state.failNextSetState--;
+        return false;
+      }
+      const row = rows.find((r) => r.id === id);
+      if (!row || row.rowVersion !== version) return false;
+      calls.push(`setState:${next.lifecycle}/${next.enforcement}`);
+      Object.assign(row, { state: next, rowVersion: row.rowVersion + 1, updatedAt: now });
+      return true;
+    },
+    consume: async () => true,
+    abandonReserveNow: async (id) => void (calls.push('abandon'), abandoned.push(id)),
+    reserveNowWasClaimed: async (id) => claimed.has(id),
+    listDue: async (now, limit) =>
+      rows
+        .filter((r) => r.expiresAt <= now && (r.state.lifecycle === 'Active' || (r.state.lifecycle === 'Cancelled' && !['Cancelled', 'Rejected'].includes(r.state.enforcement))))
+        .slice(0, limit),
   };
   const repo: ReservationRepository = {
     async withTransaction(work) {
@@ -83,7 +106,7 @@ function memory(initial: { facts?: StationReservationFacts | null; existing?: St
       }
     },
   };
-  return { repo, calls, rows: () => rows, enqueued: () => enqueued };
+  return { repo, calls, rows: () => rows, enqueued: () => enqueued, claimed, abandoned, state };
 }
 
 function setup(o: { facts?: StationReservationFacts | null; station?: StationRecord | null; driver?: DriverView | null; enabled?: boolean; existing?: StoredReservation[] } = {}) {
@@ -180,6 +203,12 @@ describe('ReservationService.create (ADR 0009 D4, D10)', () => {
     expect((await setup({ station: station({ lastSeenAt: null }) }).service.create('CS-1', 'k', req())).reservation.availabilityBasis).toBe('last_known');
   });
 
+  it('records last_known for a station whose disconnect was recorded, however recently it was seen', async () => {
+    // The disconnect report itself sets last_seen_at to the disconnect time, so a station that just dropped looks fresh.
+    const t = setup({ facts: facts({ connected: false }), station: station({ lastSeenAt: NOW.toISOString() }) });
+    expect((await t.service.create('CS-1', 'k', req())).reservation.availabilityBasis).toBe('last_known');
+  });
+
   it('records the older of the inventory and capability observation times', async () => {
     const t = setup();
     expect((await t.service.create('CS-1', 'k', req())).reservation.availabilityObservedAt).toBe('2027-01-01T11:00:00.000Z');
@@ -271,5 +300,126 @@ describe('refusal answers', () => {
   });
   it('the message never contains an id or a token', () => {
     for (const r of all) expect(new ReservationRefusedError(r).message).not.toMatch(/[0-9A-F]{20}/);
+  });
+});
+
+describe('ReservationService.cancel (ADR 0009 D11, D12)', () => {
+  const stored = (over: Partial<StoredReservation> = {}): StoredReservation => ({
+    id: 'r1', requestIdempotencyKey: 'k', stationId: 'CS-1', driverId: DRIVER_ID, driverGroupToken: TOKEN, wireReservationId: 7, state: INITIAL_STATE,
+    expiresAt: IN_HOUR, availabilityBasis: 'live', availabilityObservedAt: null, lastChargerStatus: null, consumedSessionId: null, rowVersion: 1,
+    createdAt: NOW.toISOString(), updatedAt: NOW.toISOString(), ...over,
+  });
+  const state = (lifecycle: StoredReservation['state']['lifecycle'], enforcement: StoredReservation['state']['enforcement']) => ({ lifecycle, enforcement });
+  const cancelling = (r: StoredReservation, claimed = false) => {
+    const t = setup({ existing: [r] });
+    if (claimed) t.mem.claimed.add(r.id);
+    return t;
+  };
+
+  it('a reservation whose ReserveNow was never claimed is cancelled at once: no CALL, and the unsent ReserveNow is abandoned', async () => {
+    const t = cancelling(stored());
+    const v = await t.service.cancel('r1');
+    expect(v).toMatchObject({ lifecycle: 'Cancelled', enforcement: 'Cancelled' });
+    expect(t.mem.abandoned).toEqual(['r1']);
+    expect(t.mem.enqueued()).toEqual([]);
+  });
+  it('once the ReserveNow was claimed, or the charger confirmed or may hold it, exactly one CancelReservation follows and the slot is kept', async () => {
+    for (const [r, claimed] of [[stored(), true], [stored({ state: state('Active', 'Confirmed') }), true], [stored({ state: state('Active', 'Unknown') }), true]] as const) {
+      const t = cancelling(r, claimed);
+      const v = await t.service.cancel('r1');
+      expect(v).toMatchObject({ lifecycle: 'Cancelled', enforcement: 'CancelPending' });
+      expect(t.mem.enqueued()).toEqual([{ reservationId: 'r1', operation: 'CancelReservation' }]);
+      expect(t.mem.abandoned).toEqual([]);
+    }
+  });
+  it('a reservation the charger refused is cancelled without any CALL and keeps its Rejected status', async () => {
+    const t = cancelling(stored({ state: state('Active', 'Rejected') }), true);
+    expect(await t.service.cancel('r1')).toMatchObject({ lifecycle: 'Cancelled', enforcement: 'Rejected' });
+    expect(t.mem.enqueued()).toEqual([]);
+  });
+  it('is idempotent: cancelling again answers the reservation unchanged and sends nothing more', async () => {
+    const t = cancelling(stored({ state: state('Active', 'Confirmed') }), true);
+    const first = await t.service.cancel('r1');
+    t.mem.calls.length = 0;
+    expect(await t.service.cancel('r1')).toEqual(first);
+    expect(t.mem.enqueued()).toHaveLength(1);
+    expect(t.mem.calls.filter((c) => c.startsWith('setState') || c === 'abandon')).toEqual([]);
+  });
+  it('takes the station lock before it reads the reservation again, and abandons the command before it changes the reservation', async () => {
+    const t = cancelling(stored());
+    await t.service.cancel('r1');
+    expect(t.mem.calls).toEqual(['lockStation:CS-1', 'abandon', 'setState:Cancelled/Cancelled']);
+    const c = cancelling(stored({ state: state('Active', 'Confirmed') }), true);
+    await c.service.cancel('r1');
+    expect(c.mem.calls).toEqual(['lockStation:CS-1', 'setState:Cancelled/CancelPending', 'enqueue:CancelReservation']);
+  });
+  it('cannot cancel a reservation a session used, or one that has expired (by state or by the clock)', async () => {
+    const why = async (r: StoredReservation) => {
+      const err = await cancelling(r).service.cancel('r1').then(() => null, (e: unknown) => e);
+      expect(err).toBeInstanceOf(ReservationNotCancellableError);
+      return (err as ReservationNotCancellableError).why;
+    };
+    expect(await why(stored({ state: state('Consumed', 'Confirmed'), consumedSessionId: 's1' }))).toBe('consumed');
+    expect(await why(stored({ state: state('Expired', 'Cancelled') }))).toBe('expired');
+    expect(await why(stored({ expiresAt: new Date(NOW.getTime() - 1).toISOString() }))).toBe('expired');
+  });
+  it('answers NotFound for an unknown reservation', async () => {
+    await expect(setup().service.cancel('nope')).rejects.toBeInstanceOf(NotFoundError);
+  });
+  it('looks again when the reservation changed under it, instead of failing', async () => {
+    const t = cancelling(stored({ state: state('Active', 'Confirmed') }), true);
+    t.mem.state.failNextSetState = 2;
+    expect(await t.service.cancel('r1')).toMatchObject({ enforcement: 'CancelPending' });
+    expect(t.mem.enqueued()).toHaveLength(1);
+  });
+  it('gives up with an error, changing nothing, when the reservation keeps changing', async () => {
+    const t = cancelling(stored({ state: state('Active', 'Confirmed') }), true);
+    t.mem.state.failNextSetState = 99;
+    await expect(t.service.cancel('r1')).rejects.toThrow(/changed concurrently too often/);
+    expect(t.mem.enqueued()).toEqual([]);
+  });
+});
+
+describe('ReservationService.sweepExpired (ADR 0009 D11)', () => {
+  const past = new Date(NOW.getTime() - 60_000).toISOString();
+  const row = (id: string, lifecycle: StoredReservation['state']['lifecycle'], enforcement: StoredReservation['state']['enforcement'], expiresAt = past): StoredReservation => ({
+    id, requestIdempotencyKey: id, stationId: 'CS-1', driverId: DRIVER_ID, driverGroupToken: TOKEN, wireReservationId: 1, state: { lifecycle, enforcement },
+    expiresAt, availabilityBasis: 'live', availabilityObservedAt: null, lastChargerStatus: null, consumedSessionId: null, rowVersion: 1,
+    createdAt: NOW.toISOString(), updatedAt: NOW.toISOString(),
+  });
+  const view = (t: ReturnType<typeof setup>, id: string) => t.mem.rows().find((r) => r.id === id)!.state;
+
+  it('expires an active reservation and closes the charger status of a cancelled one, and leaves the rest alone', async () => {
+    const t = setup({ existing: [
+      row('active', 'Active', 'Confirmed'), row('pending', 'Active', 'Pending'), row('rejected', 'Active', 'Rejected'),
+      row('cancelling', 'Cancelled', 'CancelPending'), row('cancelled', 'Cancelled', 'Cancelled'), row('consumed', 'Consumed', 'Confirmed'),
+      row('later', 'Active', 'Confirmed', IN_HOUR),
+    ] });
+    expect(await t.service.sweepExpired()).toBe(4);
+    expect(view(t, 'active')).toEqual({ lifecycle: 'Expired', enforcement: 'Cancelled' });
+    expect(view(t, 'pending')).toEqual({ lifecycle: 'Expired', enforcement: 'Cancelled' });
+    expect(view(t, 'rejected')).toEqual({ lifecycle: 'Expired', enforcement: 'Rejected' });
+    expect(view(t, 'cancelling')).toEqual({ lifecycle: 'Cancelled', enforcement: 'Cancelled' });
+    expect(view(t, 'cancelled')).toEqual({ lifecycle: 'Cancelled', enforcement: 'Cancelled' });
+    expect(view(t, 'consumed')).toEqual({ lifecycle: 'Consumed', enforcement: 'Confirmed' });
+    expect(view(t, 'later')).toEqual({ lifecycle: 'Active', enforcement: 'Confirmed' });
+  });
+  it('is idempotent: a second sweep, or a second replica, moves nothing', async () => {
+    const t = setup({ existing: [row('a', 'Active', 'Confirmed')] });
+    expect(await t.service.sweepExpired()).toBe(1);
+    expect(await t.service.sweepExpired()).toBe(0);
+  });
+  it('a row that changed in between is left for the next sweep, not forced', async () => {
+    const t = setup({ existing: [row('a', 'Active', 'Confirmed'), row('b', 'Active', 'Confirmed')] });
+    t.mem.state.failNextSetState = 1;
+    expect(await t.service.sweepExpired()).toBe(1);
+    expect(await t.service.sweepExpired()).toBe(1);
+    expect(t.mem.rows().every((r) => r.state.lifecycle === 'Expired')).toBe(true);
+  });
+  it('works through at most `limit` rows per call and creates no CALL', async () => {
+    const t = setup({ existing: Array.from({ length: 5 }, (_, i) => row(`r${i}`, 'Active', 'Confirmed')) });
+    expect(await t.service.sweepExpired(2)).toBe(2);
+    expect(await t.service.sweepExpired(10)).toBe(3);
+    expect(t.mem.enqueued()).toEqual([]);
   });
 });

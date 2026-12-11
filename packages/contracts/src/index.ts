@@ -428,6 +428,8 @@ export const SweepResultSchema = z.object({
   expired: z.number().int(),
   indeterminate: z.number().int(),
   failed: z.number().int(),
+  /** Reservations moved to Expired or whose charger status was closed by this call (Phase 5). Absent from an older Control. */
+  reservationsExpired: z.number().int().optional(),
 });
 export type SweepResult = z.infer<typeof SweepResultSchema>;
 
@@ -582,6 +584,8 @@ export const SessionViewSchema = z.object({
   /** Completed: meterStop - meterStart. Active: latest energy register reading - meterStart, or null. */
   energyWh: z.number().int().nullable(),
   stopReason: z.string().nullable(),
+  /** The reservation this session consumed (ADR 0009 D13), or null. */
+  reservationId: z.string().uuid().nullable(),
 });
 export type SessionView = z.infer<typeof SessionViewSchema>;
 

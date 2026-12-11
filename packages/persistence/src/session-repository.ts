@@ -9,6 +9,7 @@ import type {
   SessionTx,
 } from '@csms/domain-sessions';
 import { commandObservations } from './command-repository.js';
+import { reservationObservations } from './reservation-observations.js';
 import { withTransaction, type Pool, type Queryable } from './db.js';
 
 export interface SessionRow {
@@ -64,6 +65,8 @@ export async function appendOutbox(q: Queryable, e: OutboxEvent): Promise<void> 
 export function sessionTx(q: Queryable): SessionTx {
   return {
     observeSessionStarted: (o, window, now) => commandObservations(q).observeSessionStarted(o, window, now),
+    lockStationForSessionStart: (stationId) => reservationObservations(q).lockStationForSessionStart(stationId),
+    observeReservationStart: (o) => reservationObservations(q).observeReservationStart(o),
     async ensureConnector(stationId, connectorId) {
       await q.query(
         `INSERT INTO station.connector (station_id, connector_id) VALUES ($1, $2) ON CONFLICT DO NOTHING`,

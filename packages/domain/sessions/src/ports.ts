@@ -33,7 +33,39 @@ export interface CommandObservations {
   observeSessionStarted(observation: SessionStartObserved, matchWindowMs: number, now: string): Promise<void>;
   observeSessionEnded(observation: { stationId: string; sessionId: string }, now: string): Promise<void>;
 }
-export interface SessionTx extends Pick<CommandObservations, 'observeSessionStarted'> {
+/** A session that just started, offered to the reservation module in the same transaction (ADR 0009 D13). */
+export interface ReservationStartObserved {
+  stationId: string;
+  sessionId: string;
+  /** The driver of the accepted tag in the start message. Null when there was no token, or it was not accepted. */
+  driverId: string | null;
+  /**
+   * The connection whose earlier `Authorize` may identify the driver (OCPP 2.0.1 `Started` without an idToken). Null when
+   * the start named a token, so evidence is never used to second-guess one.
+   */
+  evidenceConnectionId: string | null;
+  /** The reservation id the station reported in the start message. */
+  wireReservationId: number | null;
+  /** ISO 8601: Control clock. */
+  observedAt: string;
+}
+export type ReservationStartResult =
+  | { outcome: 'consumed'; reservationId: string; evidence: 'wireReservationId' | 'inferred' }
+  /** `anomaly`: the start named a reservation that could not be used, or the match was ambiguous. A normal start has none. */
+  | { outcome: 'none'; reason: string; anomaly: boolean };
+/**
+ * Lets a session start consume the reservation it used in the same transaction (ADR 0009 D13, D14). Implemented by the
+ * persistence layer on the transaction's own connection.
+ */
+export interface ReservationObservations {
+  /**
+   * `SELECT ... FOR UPDATE` on the station row. Must be the FIRST statement of any transaction that creates a session, so
+   * the lock order is always station, reservation rows, transaction stream and session rows (ADR 0009 D14).
+   */
+  lockStationForSessionStart(stationId: string): Promise<void>;
+  observeReservationStart(observation: ReservationStartObserved): Promise<ReservationStartResult>;
+}
+export interface SessionTx extends Pick<CommandObservations, 'observeSessionStarted'>, ReservationObservations {
   /** Record that the connector exists (idempotent). */
   ensureConnector(stationId: string, connectorId: number): Promise<void>;
   /**
@@ -167,6 +199,8 @@ export interface StoredSession {
   stop: StoredStop | null;
   /** 2.0.1 ordering state (ADR 0007 T10); null for 1.6. */
   stream: Pick<StreamState, 'baseSeqNo' | 'nextSeqNo' | 'endedSeqNo'> | null;
+  /** The reservation this session consumed (ADR 0009 D13), or null. */
+  reservationId: string | null;
 }
 
 export interface SessionListFilter {
@@ -228,7 +262,7 @@ export interface NewTransactionEvent {
 }
 
 /** One transaction (shared client) for storing and projecting TransactionEvents. */
-export interface TransactionEventTx extends CommandObservations {
+export interface TransactionEventTx extends CommandObservations, ReservationObservations {
   /**
    * Create the stream row if absent, then lock it (`SELECT ... FOR UPDATE`). Serializes all events of one
    * station transaction across replicas until COMMIT.

@@ -4,6 +4,7 @@ import {
   EMPTY_STREAM,
   type MeterSample,
   type NewSession201,
+  type ReservationStartObserved,
   type OutboxEvent,
   type SessionStartObserved,
   type Session201,
@@ -33,13 +34,23 @@ interface State {
 class FakeRepo implements TransactionEventRepository {
   state: State = { streams: new Map(), events: new Map(), sessions: new Map(), samples: new Map(), outbox: [], started: [], ended: [] };
   failCommit = false;
+  /** Calls that reached the transaction, in order (ADR 0009 D14). */
+  calls: string[] = [];
+  reservationStarts: ReservationStartObserved[] = [];
   private n = 0;
 
   async withTransaction<T>(work: (tx: TransactionEventTx) => Promise<T>): Promise<T> {
     const s: State = structuredClone(this.state);
     const key = (a: string, b: string) => `${a}|${b}`;
     const tx: TransactionEventTx = {
+      lockStationForSessionStart: async (st) => void this.calls.push(`lockStation:${st}`),
+      observeReservationStart: async (o) => (
+        this.calls.push('observeReservation'),
+        this.reservationStarts.push(o),
+        { outcome: 'none' as const, reason: 'no_reservation', anomaly: false }
+      ),
       lockStream: async (st, t) => {
+        this.calls.push('lockStream');
         if (!s.streams.has(key(st, t))) s.streams.set(key(st, t), EMPTY_STREAM);
         return { ...s.streams.get(key(st, t))! };
       },
@@ -238,5 +249,37 @@ describe('TransactionEventService.started group token (ADR 0009 D6)', () => {
     const service = new TransactionEventService(repo, new AccessService(accessRepo(true), new IdTagHasher('p'.repeat(32)), { reservations }));
     await expect(service.started(started())).rejects.toThrow('Failed to commit');
     expect(lookups).toBe(0);
+  });
+});
+
+describe('TransactionEventService.started consumes a reservation (ADR 0009 D13, D14)', () => {
+  const DRIVER = '0a1b2c3d-4e5f-4a6b-8c7d-8e9f0a1b2c3d';
+  const CONNECTION = '11111111-1111-4111-8111-111111111111';
+  it('takes the station lock before the transaction stream, then offers the new session to reservations', async () => {
+    const { repo, service } = setup();
+    await service.started(started({ reservationId: 9 }));
+    expect(repo.calls.slice(0, 2)).toEqual(['lockStation:CP1', 'lockStream']);
+    expect(repo.calls).toContain('observeReservation');
+    expect(repo.reservationStarts).toEqual([
+      expect.objectContaining({ stationId: 'CP1', driverId: DRIVER, evidenceConnectionId: null, wireReservationId: 9 }),
+    ]);
+  });
+  it('a token that was named is never second-guessed by evidence: no evidence connection, and no driver when it was refused', async () => {
+    const refused = setup(false);
+    await refused.service.started(started());
+    expect(refused.repo.reservationStarts[0]).toMatchObject({ driverId: null, evidenceConnectionId: null });
+  });
+  it('a start without an idToken offers its connection, so an earlier Authorize there can identify the driver', async () => {
+    const { repo, service } = setup();
+    const tokenless = started();
+    delete tokenless.idToken;
+    await service.started(tokenless);
+    expect(repo.reservationStarts[0]).toMatchObject({ driverId: null, evidenceConnectionId: CONNECTION, wireReservationId: null });
+  });
+  it('a resend offers nothing again', async () => {
+    const { repo, service } = setup();
+    await service.started(started());
+    await service.started(started({ ocppMessageId: 'm2' }));
+    expect(repo.reservationStarts).toHaveLength(1);
   });
 });

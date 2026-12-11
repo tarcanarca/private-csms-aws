@@ -62,7 +62,13 @@ import { SessionQueryService } from './session-query-service.js';
 import { SessionService } from './session-service.js';
 import { TransactionEventService } from './transaction-event-service.js';
 import { ReservationCapabilityService } from './reservation-capability-service.js';
-import { ConflictingReservationKeyError, REFUSAL_HTTP, ReservationRefusedError, ReservationService } from './reservation-service.js';
+import {
+  ConflictingReservationKeyError,
+  REFUSAL_HTTP,
+  ReservationNotCancellableError,
+  ReservationRefusedError,
+  ReservationService,
+} from './reservation-service.js';
 import { StationService } from './station-service.js';
 
 function tokenMatches(header: string | undefined, expected: string): boolean {
@@ -194,6 +200,9 @@ export function buildApp(deps: {
       const { status, code } = REFUSAL_HTTP[err.refusal];
       return reply.code(status).send({ error: { code, message: err.message } });
     }
+    if (err instanceof ReservationNotCancellableError) {
+      return reply.code(409).send({ error: { code: 'reservation_not_cancellable', message: err.message } });
+    }
     if (err instanceof ConflictingReservationKeyError) {
       return reply.code(422).send({ error: { code: 'idempotency_key_conflict', message: err.message } });
     }
@@ -293,7 +302,8 @@ export function buildApp(deps: {
     z.object({ state: z.literal('Queued') }).parse(req.query);
     return { items: await commands.internalListQueuedForStation(stationId) };
   });
-  app.post('/internal/commands/sweep', async () => commands.sweep());
+  // The Coordinator's sweep also closes reservations past their expiry (ADR 0009 D11).
+  app.post('/internal/commands/sweep', async () => ({ ...(await commands.sweep()), reservationsExpired: await reservationService.sweepExpired() }));
   app.get('/internal/commands/:id', async (req, reply) => {
     const { id } = z.object({ id: z.string().uuid() }).parse(req.params);
     const c = await commands.internalGet(id);
@@ -449,6 +459,10 @@ export function buildApp(deps: {
     const body = CreateReservationRequestSchema.parse(req.body);
     const { reservation, created } = await reservationService.create(stationId, `reserve:${stationId}:${key}`, body);
     return reply.code(created ? 201 : 200).send(reservation);
+  });
+  app.post('/api/v1/reservations/:id/cancel', async (req) => {
+    const { id } = idParam.parse(req.params);
+    return reservationService.cancel(id);
   });
   app.get('/api/v1/reservations/:id', async (req, reply) => {
     const { id } = idParam.parse(req.params);

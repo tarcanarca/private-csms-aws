@@ -15,6 +15,16 @@ describe('SweepRunner', () => {
     await s.runOnce();
     expect(infos).toEqual([{ expired: 2, indeterminate: 0, failed: 1 }]);
   });
+  it('also logs when only reservations expired, and accepts an older Control that does not report them (ADR 0009 D11)', async () => {
+    const infos: unknown[] = [];
+    const l = { ...logger, info: (o: unknown) => infos.push(o) } as never;
+    let r: { expired: number; indeterminate: number; failed: number; reservationsExpired?: number } = { expired: 0, indeterminate: 0, failed: 0, reservationsExpired: 3 };
+    const s = new SweepRunner({ sweep: async () => r }, l, 1000);
+    await s.runOnce();
+    r = { expired: 0, indeterminate: 0, failed: 0 };
+    await s.runOnce();
+    expect(infos).toEqual([{ expired: 0, indeterminate: 0, failed: 0, reservationsExpired: 3 }]);
+  });
   it('does not overlap runs, and retries after a failure', async () => {
     let active = 0;
     let maxActive = 0;

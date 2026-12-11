@@ -48,6 +48,11 @@ export type NewReservation = Pick<
 export interface StationReservationFacts {
   /** From the last accepted boot. Null before the first one, and then there are no slots. */
   protocolVersion: '1.6' | '2.0.1' | null;
+  /**
+   * Control has a current connection for the station (`connected_connection_id`). False once its disconnect was recorded.
+   * A recent `last_seen_at` alone is not enough for a `live` admission: the disconnect report itself sets it.
+   */
+  connected: boolean;
   connectors: Connector16[];
   evseConnectors: EvseConnector201[];
   /** Ids of slots with an Active session: 1.6 connector ids, or 2.0.1 EVSE ids. */
@@ -100,6 +105,20 @@ export interface ReservationTx {
   enqueueOperation(reservationId: string, operation: ReservationOperation, now: string): Promise<{ commandId: string; created: boolean }>;
   /** Optimistic state change; false when `expectedRowVersion` no longer matches. */
   setState(id: string, next: ReservationState, expectedRowVersion: number, now: string): Promise<boolean>;
+  /**
+   * A session used the reservation: sets the new state and `consumed_session_id` in one optimistic update. False when
+   * `expectedRowVersion` no longer matches, and then nothing changed.
+   */
+  consume(id: string, sessionId: string, next: ReservationState, expectedRowVersion: number, now: string): Promise<boolean>;
+  /**
+   * The reservation will never be sent: marks its still-`Queued` `ReserveNow` command `Failed`. A command that was claimed
+   * is left alone. Call it BEFORE changing the reservation, so the row order is command, then reservation, like the outcome path.
+   */
+  abandonReserveNow(reservationId: string, now: string): Promise<void>;
+  /** True once a `ReserveNow` for the reservation was claimed (an attempt exists): from then on the charger may hold it. */
+  reserveNowWasClaimed(reservationId: string): Promise<boolean>;
+  /** Reservations past their expiry whose state `applyExpiry` would still change, oldest first. */
+  listDue(now: string, limit: number): Promise<StoredReservation[]>;
 }
 
 export interface ReservationRepository {

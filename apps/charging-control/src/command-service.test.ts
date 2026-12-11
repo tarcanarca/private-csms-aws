@@ -75,7 +75,7 @@ const accessRepo = (tag: { blocked: boolean; driverActive: boolean } | null): Ac
 
 const session = (over: Partial<StoredSession> = {}): StoredSession => ({
   id: '11111111-1111-4111-8111-111111111111', ocppVersion: '1.6', transactionId: '55', stationId: 'CP1', evseId: null, connectorId: 2,
-  idTagHint: '****', authorizationStatus: 'Accepted', state: 'Active', startedAt: NOW.toISOString(), meterStartWh: 0, stop: null, stream: null,
+  idTagHint: '****', authorizationStatus: 'Accepted', state: 'Active', startedAt: NOW.toISOString(), meterStartWh: 0, stop: null, stream: null, reservationId: null,
   ...over,
 });
 
