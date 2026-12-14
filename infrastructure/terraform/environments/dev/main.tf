@@ -6,6 +6,20 @@ locals {
   inbound_queue     = jsondecode(file("${path.module}/../../../config/inbound-queue.json"))
   command_queue     = jsondecode(file("${path.module}/../../../config/command-queue.json"))
   redis             = jsondecode(file("${path.module}/../../../config/redis.json"))
+  # OpenTelemetry collector sidecar (ADR 0010). One image and one pair of config files for every service; the same image and the
+  # shared part run locally from docker-compose.yml (environment parity rule E1).
+  otel               = jsondecode(file("${path.module}/../../../config/otel-collector.json"))
+  otel_shared_config = file("${path.module}/../../../config/otel-collector.yaml")
+  otel_aws_config    = file("${path.module}/../../../config/otel-collector-aws.yaml")
+  metric_namespace   = "CSMS/dev"
+  telemetry = {
+    telemetry_enabled    = var.telemetry_enabled
+    otel_collector_image = local.otel.dockerImage
+    otel_shared_config   = local.otel_shared_config
+    otel_aws_config      = local.otel_aws_config
+    metric_namespace     = local.metric_namespace
+    trace_sample_ratio   = var.trace_sample_ratio
+  }
   # ElastiCache has TLS in transit (modules/cache default), so clients use rediss://. Locally it is plain redis://.
   redis_url = "rediss://${module.redis.endpoint}:${module.redis.port}"
 }
@@ -124,6 +138,12 @@ module "internal_alb" {
 
 module "gateway" {
   source                     = "../../modules/ecs-service"
+  telemetry_enabled          = local.telemetry.telemetry_enabled
+  otel_collector_image       = local.telemetry.otel_collector_image
+  otel_shared_config         = local.telemetry.otel_shared_config
+  otel_aws_config            = local.telemetry.otel_aws_config
+  metric_namespace           = local.telemetry.metric_namespace
+  trace_sample_ratio         = local.telemetry.trace_sample_ratio
   name                       = "ocpp-gateway"
   region                     = var.region
   cluster_arn                = aws_ecs_cluster.this.arn
@@ -158,6 +178,12 @@ module "gateway" {
 
 module "control" {
   source                     = "../../modules/ecs-service"
+  telemetry_enabled          = local.telemetry.telemetry_enabled
+  otel_collector_image       = local.telemetry.otel_collector_image
+  otel_shared_config         = local.telemetry.otel_shared_config
+  otel_aws_config            = local.telemetry.otel_aws_config
+  metric_namespace           = local.telemetry.metric_namespace
+  trace_sample_ratio         = local.telemetry.trace_sample_ratio
   name                       = "charging-control"
   region                     = var.region
   cluster_arn                = aws_ecs_cluster.this.arn
@@ -183,17 +209,23 @@ module "control" {
 
 # Worker without a listener or load balancer. Reaches Control through the internal ALB.
 module "processor" {
-  source             = "../../modules/ecs-service"
-  name               = "charging-event-processor"
-  region             = var.region
-  cluster_arn        = aws_ecs_cluster.this.arn
-  vpc_id             = module.network.vpc_id
-  subnet_ids         = module.network.private_subnet_ids
-  image              = var.processor_image
-  desired_count      = local.ecs_desired_count
-  egress_dependency  = module.network.egress_ready
-  stop_timeout       = 30 # finishes messages in flight; unfinished ones reappear after the visibility timeout
-  log_retention_days = var.log_retention_days
+  source               = "../../modules/ecs-service"
+  telemetry_enabled    = local.telemetry.telemetry_enabled
+  otel_collector_image = local.telemetry.otel_collector_image
+  otel_shared_config   = local.telemetry.otel_shared_config
+  otel_aws_config      = local.telemetry.otel_aws_config
+  metric_namespace     = local.telemetry.metric_namespace
+  trace_sample_ratio   = local.telemetry.trace_sample_ratio
+  name                 = "charging-event-processor"
+  region               = var.region
+  cluster_arn          = aws_ecs_cluster.this.arn
+  vpc_id               = module.network.vpc_id
+  subnet_ids           = module.network.private_subnet_ids
+  image                = var.processor_image
+  desired_count        = local.ecs_desired_count
+  egress_dependency    = module.network.egress_ready
+  stop_timeout         = 30 # finishes messages in flight; unfinished ones reappear after the visibility timeout
+  log_retention_days   = var.log_retention_days
   environment = {
     CONTROL_BASE_URL  = "https://${var.internal_hostname}"
     INBOUND_QUEUE_URL = module.inbound_queue.url
@@ -212,17 +244,23 @@ module "processor" {
 # Worker without a listener or load balancer (health on 9100 is for local use). Reaches Control through the internal
 # ALB, the database as the least-privilege role csms_coordinator, the command-work queue and Redis. No inbound queue.
 module "coordinator" {
-  source             = "../../modules/ecs-service"
-  name               = "comm-recon-coordinator"
-  region             = var.region
-  cluster_arn        = aws_ecs_cluster.this.arn
-  vpc_id             = module.network.vpc_id
-  subnet_ids         = module.network.private_subnet_ids
-  image              = var.coordinator_image
-  desired_count      = local.ecs_desired_count
-  egress_dependency  = module.network.egress_ready
-  stop_timeout       = 30
-  log_retention_days = var.log_retention_days
+  source               = "../../modules/ecs-service"
+  telemetry_enabled    = local.telemetry.telemetry_enabled
+  otel_collector_image = local.telemetry.otel_collector_image
+  otel_shared_config   = local.telemetry.otel_shared_config
+  otel_aws_config      = local.telemetry.otel_aws_config
+  metric_namespace     = local.telemetry.metric_namespace
+  trace_sample_ratio   = local.telemetry.trace_sample_ratio
+  name                 = "comm-recon-coordinator"
+  region               = var.region
+  cluster_arn          = aws_ecs_cluster.this.arn
+  vpc_id               = module.network.vpc_id
+  subnet_ids           = module.network.private_subnet_ids
+  image                = var.coordinator_image
+  desired_count        = local.ecs_desired_count
+  egress_dependency    = module.network.egress_ready
+  stop_timeout         = 30
+  log_retention_days   = var.log_retention_days
   environment = {
     CONTROL_BASE_URL  = "https://${var.internal_hostname}"
     COMMAND_QUEUE_URL = module.command_queue.url
@@ -240,6 +278,29 @@ module "coordinator" {
     resources = [module.command_queue.arn]
   }]
 }
+# Alarms, the SNS topic and the dashboard (ADR 0010 D11, docs/OBSERVABILITY.md).
+module "observability" {
+  source            = "../../modules/observability"
+  name              = local.name
+  region            = var.region
+  metric_namespace  = local.metric_namespace
+  cluster_name      = aws_ecs_cluster.this.name
+  service_names     = [module.gateway.name, module.control.name, module.processor.name, module.coordinator.name]
+  db_identifier     = module.database.identifier
+  redis_node_count  = local.redis.numCacheNodes
+  redis_cluster_ids = tolist(module.redis.member_cluster_ids)
+  alert_email       = var.alert_email
+  paused            = var.paused
+  queues = {
+    inbound = { name = module.inbound_queue.name, dlq_name = module.inbound_queue.dlq_name }
+    command = { name = module.command_queue.name, dlq_name = module.command_queue.dlq_name }
+  }
+  albs = {
+    public   = module.public_alb.arn_suffix
+    internal = module.internal_alb.arn_suffix
+  }
+}
+
 module "database" {
   source                     = "../../modules/database"
   name                       = local.name
@@ -265,3 +326,5 @@ output "command_dlq_url" { value = module.command_queue.dlq_url }
 output "idtag_pepper_secret_arn" { value = aws_secretsmanager_secret.idtag_pepper.arn }
 output "coordinator_database_url_secret_arn" { value = aws_secretsmanager_secret.coordinator_database_url.arn }
 output "redis_endpoint" { value = module.redis.endpoint }
+output "alerts_topic_arn" { value = module.observability.topic_arn }
+output "dashboard_name" { value = module.observability.dashboard_name }
