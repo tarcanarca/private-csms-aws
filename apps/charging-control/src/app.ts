@@ -28,7 +28,7 @@ import {
 } from '@csms/domain-access';
 import { DEFAULT_COMMAND_TIMINGS } from '@csms/domain-commands';
 import { DEFAULT_RESERVATION_TIMINGS } from '@csms/domain-reservations';
-import type { Logger } from '@csms/observability';
+import { instrumentHttpServer, type HookableApp, type Logger } from '@csms/observability';
 import { StationAlreadyExistsError } from '@csms/domain-stations';
 import { ConflictingEventError, decodeSessionCursor, UnknownTransactionError } from '@csms/domain-sessions';
 import {
@@ -149,6 +149,8 @@ export function buildApp(deps: {
     if (body === '') return done(null, {});
     strictJson(req, body as string, done);
   });
+  // First hook: every request, including a refused one, runs in a SERVER span that continues the caller's trace (ADR 0010).
+  instrumentHttpServer(app as unknown as HookableApp);
   app.addHook('onRequest', async (req, reply) => {
     const path = req.url.split('?')[0] ?? '';
     const expected = path.startsWith('/internal/')

@@ -11,6 +11,7 @@ import type {
 import { commandObservations } from './command-repository.js';
 import { reservationObservations } from './reservation-observations.js';
 import { withTransaction, type Pool, type Queryable } from './db.js';
+import { currentTraceparent } from '@csms/observability';
 
 export interface SessionRow {
   id: string;
@@ -56,9 +57,9 @@ export function toSessionRecord(r: SessionRow): SessionRecord {
 
 export async function appendOutbox(q: Queryable, e: OutboxEvent): Promise<void> {
   await q.query(
-    `INSERT INTO messaging.outbox_event (aggregate_type, aggregate_id, event_type, payload)
-     VALUES ($1, $2, $3, $4)`,
-    [e.aggregateType, e.aggregateId, e.eventType, JSON.stringify(e.payload)],
+    `INSERT INTO messaging.outbox_event (aggregate_type, aggregate_id, event_type, payload, traceparent)
+     VALUES ($1, $2, $3, $4, $5)`,
+    [e.aggregateType, e.aggregateId, e.eventType, JSON.stringify(e.payload), currentTraceparent()],
   );
 }
 

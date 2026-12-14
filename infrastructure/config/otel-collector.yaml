@@ -1,0 +1,22 @@
+# OpenTelemetry collector: the part shared by every environment (ADR 0010, environment parity rule E1).
+#
+# The collector is the ADOT (AWS Distro for OpenTelemetry) collector. In AWS it runs as a sidecar container in each ECS
+# task and sends traces to X-Ray and metrics to CloudWatch (infrastructure/config/otel-collector-aws.yaml, added with the
+# Terraform change). Locally it runs from docker-compose.yml and prints what it receives
+# (infrastructure/local/otel-collector.yaml). Both files are loaded together with this one, which holds receivers and
+# processors. Each environment file adds its exporters and the pipelines. tests/parity/otel-collector.test.ts checks that
+# every pipeline uses this receiver and these processors in this order, so the environments differ only in the exporters.
+receivers:
+  otlp:
+    protocols:
+      http:
+        endpoint: 0.0.0.0:4318
+processors:
+  # Fargate sidecars are small. Refuse data instead of running out of memory and taking the task's log router with it.
+  memory_limiter:
+    check_interval: 1s
+    limit_mib: 128
+    spike_limit_mib: 32
+  batch:
+    timeout: 5s
+    send_batch_size: 200

@@ -32,6 +32,7 @@ import {
   type SupportedAction,
 } from '@csms/ocpp-1.6';
 import { ControlUnavailableError } from './control-client.js';
+import { traceOcppCall } from './ocpp-trace.js';
 import type { SessionOptions, StationSession } from './station-session.js';
 
 
@@ -55,12 +56,17 @@ export class Ocpp16Session implements StationSession {
         this.opts.logger.warn({ stationId: this.opts.stationId, id: frame.id }, 'ignoring unsolicited response frame');
         return null;
       case 'call':
-        try {
-          const payload = await this.dispatch(frame.id, frame.action, frame.payload);
-          return serializeCallResult(frame.id, payload);
-        } catch (err) {
-          return this.toCallError(frame.id, frame.action, err);
-        }
+        return traceOcppCall(
+          { stationId: this.opts.stationId, connectionId: this.opts.connectionId, ocppVersion: '1.6', action: frame.action, messageId: frame.id },
+          async () => {
+            try {
+              const payload = await this.dispatch(frame.id, frame.action, frame.payload);
+              return serializeCallResult(frame.id, payload);
+            } catch (err) {
+              return this.toCallError(frame.id, frame.action, err);
+            }
+          },
+        );
     }
   }
 

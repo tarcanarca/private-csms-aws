@@ -27,6 +27,7 @@ import {
 import type { CommandObservations } from '@csms/domain-sessions';
 import { withTransaction, type Pool, type Queryable } from './db.js';
 import { applyReservationOperationResult } from './reservation-outcome.js';
+import { currentTraceparent } from '@csms/observability';
 
 interface CommandRow {
   id: string;
@@ -250,8 +251,8 @@ export function commandTx(q: Queryable): CommandTx {
         const stored = toCommand(rows[0]);
         // Same transaction as the row. The payload carries no idTag (ADR 0008 D5a).
         await q.query(
-          `INSERT INTO messaging.outbox_event (aggregate_type, aggregate_id, event_type, payload)
-           VALUES ('Command', $1, 'CommandRequested', $2)`,
+          `INSERT INTO messaging.outbox_event (aggregate_type, aggregate_id, event_type, payload, traceparent)
+           VALUES ('Command', $1, 'CommandRequested', $2, $3)`,
           [
             stored.id,
             JSON.stringify({
@@ -260,6 +261,8 @@ export function commandTx(q: Queryable): CommandTx {
               commandType: stored.commandType,
               createdAt: stored.createdAt,
             }),
+            // Lets the Coordinator's publish span link back to this request (ADR 0010).
+            currentTraceparent(),
           ],
         );
         return { command: stored, created: true };

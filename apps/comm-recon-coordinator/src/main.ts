@@ -1,3 +1,4 @@
+import { telemetry } from './telemetry.js';
 import type { SQSClient } from '@aws-sdk/client-sqs';
 import { assertRedrivePolicy, createSqsClient, QueueConsumer, readLease, WakeupPublisher } from '@csms/messaging';
 import { createLogger } from '@csms/observability';
@@ -72,6 +73,7 @@ logger.info({ loops: loops.map((l) => l.name), port: config.port }, 'command rec
 async function shutdown(signal: string): Promise<void> {
   logger.info({ signal }, 'stopping: draining loops');
   await coordinator.stop();
+  await telemetry.shutdown();
   process.exit(0);
 }
 process.on('SIGTERM', () => void shutdown('SIGTERM'));

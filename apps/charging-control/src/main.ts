@@ -1,3 +1,4 @@
+import { telemetry } from './telemetry.js';
 import { createLogger } from '@csms/observability';
 import { createPool } from '@csms/persistence';
 import { buildApp } from './app.js';
@@ -12,6 +13,7 @@ async function shutdown(signal: string): Promise<void> {
   logger.info({ signal }, 'shutting down');
   await app.close();
   await pool.end();
+  await telemetry.shutdown();
   process.exit(0);
 }
 process.on('SIGTERM', () => void shutdown('SIGTERM'));

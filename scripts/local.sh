@@ -86,7 +86,7 @@ queue_depth() { # $1 = queue url; prints visible/in-flight
 }
 
 compose_up() {
-  if ! docker compose up -d --wait postgres elasticmq redis; then
+  if ! docker compose up -d --wait postgres elasticmq redis otel-collector; then
     die "containers did not start. If a port is taken (often by the compose project of another worktree), stop that project or set POSTGRES_HOST_PORT / ELASTICMQ_HOST_PORT / REDIS_HOST_PORT."
   fi
 }
@@ -144,8 +144,8 @@ cmd_up() {
   stop_services
   if $install; then log "npm ci"; npm ci --no-audit --no-fund; fi
   log "build"; npm run build
-  if $fresh; then log "recreating containers (empty database and queues)"; docker compose rm -sf postgres elasticmq redis; fi
-  log "starting PostgreSQL, ElasticMQ and Redis"; compose_up
+  if $fresh; then log "recreating containers (empty database and queues)"; docker compose rm -sf postgres elasticmq redis otel-collector; fi
+  log "starting PostgreSQL, ElasticMQ, Redis and the OpenTelemetry collector"; compose_up
   ensure_command_queue
   log "migrations"; node apps/charging-control/dist/migrate.js
   log "coordinator database login"; setup_coordinator_login
@@ -165,6 +165,7 @@ Local environment is up.
   Demo stations  DEMO-001..003 / password demo-<stationId>      Demo tags DEMOTAG001 (Accepted), 002, 003 (Invalid)
   Queue          $INBOUND_QUEUE_URL (DLQ: csms-local-inbound-dlq)
   Command queue  $COMMAND_QUEUE_URL (DLQ: csms-local-command-work-dlq); coordinator health http://127.0.0.1:$COORDINATOR_PORT/readyz
+  Telemetry      docker compose logs -f otel-collector   (spans and metrics from the four services)
   Logs           npm run local:logs [-- control|gateway|processor|coordinator]
   Status / stop  npm run local:status   /   npm run local:down
 EOF
@@ -187,7 +188,7 @@ cmd_start() {
 
 cmd_down() {
   stop_services
-  if [[ "${1:-}" == "--containers" ]]; then log "stopping containers"; docker compose stop postgres elasticmq redis; fi
+  if [[ "${1:-}" == "--containers" ]]; then log "stopping containers"; docker compose stop postgres elasticmq redis otel-collector; fi
 }
 
 cmd_status() {
@@ -195,7 +196,7 @@ cmd_status() {
   for svc in "${SERVICES[@]}"; do
     if running "$svc"; then echo "$svc: running (pid $(pid_of "$svc"))"; else echo "$svc: stopped"; fi
   done
-  docker compose ps postgres elasticmq redis --format '{{.Service}}: {{.State}} {{.Status}}' 2>/dev/null || true
+  docker compose ps postgres elasticmq redis otel-collector --format '{{.Service}}: {{.State}} {{.Status}}' 2>/dev/null || true
   echo "inbound queue: $(queue_depth "$INBOUND_QUEUE_URL")"
   echo "inbound DLQ:   $(queue_depth "$INBOUND_DLQ_URL")"
   echo "command queue: $(queue_depth "$COMMAND_QUEUE_URL")"

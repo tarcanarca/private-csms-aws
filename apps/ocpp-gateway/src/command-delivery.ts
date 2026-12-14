@@ -6,7 +6,7 @@ import {
   type InboundEventEnvelope,
 } from '@csms/contracts';
 import type { InboundPublisher } from '@csms/messaging';
-import type { Logger } from '@csms/observability';
+import { SpanKind, markSpanError, withSpan, type Logger } from '@csms/observability';
 import * as ocpp16 from '@csms/ocpp-1.6';
 import * as ocpp201 from '@csms/ocpp-2.0.1';
 import type { ControlPort } from './control-client.js';
@@ -100,7 +100,15 @@ export class CommandDelivery {
 
   /** Claims one command and sends it on the station's local connection. Throws only on programming errors. */
   deliver(stationId: string, commandId: string): Promise<DeliveryResult> {
-    return this.calls.serialize(stationId, () => this.deliverNow(stationId, commandId));
+    return this.calls.serialize(stationId, () =>
+      withSpan('command.deliver', { attributes: { 'csms.station_id': stationId, 'csms.command_id': commandId } }, async (span) => {
+        const result = await this.deliverNow(stationId, commandId);
+        span.setAttribute('csms.delivered', result.delivered);
+        if (result.delivered) span.setAttribute('csms.command_outcome', result.outcome);
+        else span.setAttribute('csms.not_delivered_reason', result.reason);
+        return result;
+      }),
+    );
   }
 
   /** Delivers the station's Queued commands one after another in creation order (after an epoch was obtained). */
@@ -175,7 +183,16 @@ export class CommandDelivery {
     }
 
     // The shared executor registers before writing and settles once (see OutboundCalls).
-    const settled = await this.calls.send(connection, ocppMessageId, frame, this.opts.commandResponseTimeoutMs);
+    const settled = await withSpan(
+      'command.send',
+      { kind: SpanKind.CLIENT, attributes: { 'ocpp.message_type': proto.actionFor(command.commandType), 'ocpp.message_id': ocppMessageId, 'csms.attempt_id': attemptId } },
+      async (span) => {
+        const r = await this.calls.send(connection, ocppMessageId, frame, this.opts.commandResponseTimeoutMs);
+        span.setAttribute('ocpp.settled', r.kind);
+        if (r.kind === 'not_sent') markSpanError(span, 'not_sent');
+        return r;
+      },
+    );
     const { outcome, detail } =
       settled.kind === 'not_sent'
         ? { outcome: 'CallError' as const, detail: 'not_sent' }

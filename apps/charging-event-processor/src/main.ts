@@ -1,3 +1,4 @@
+import { telemetry } from './telemetry.js';
 import { assertRedrivePolicy, createSqsClient, QueueConsumer } from '@csms/messaging';
 import { createLogger } from '@csms/observability';
 import { loadConfig } from './config.js';
@@ -30,6 +31,7 @@ logger.info({ concurrency: config.concurrency }, 'event processor started');
 async function shutdown(signal: string): Promise<void> {
   logger.info({ signal }, 'stopping: finishing messages in flight');
   await consumer.stop();
+  await telemetry.shutdown();
   process.exit(0);
 }
 process.on('SIGTERM', () => void shutdown('SIGTERM'));

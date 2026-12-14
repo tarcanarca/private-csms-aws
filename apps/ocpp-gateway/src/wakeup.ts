@@ -1,5 +1,5 @@
 import type { Redis } from 'ioredis';
-import type { Logger } from '@csms/observability';
+import { SpanKind, extractContext, withSpan, type Logger } from '@csms/observability';
 import { WakeupMessageSchema, wakeupChannel, type WakeupMessage } from '@csms/messaging';
 import { throttledWarn } from './redis-client.js';
 
@@ -48,7 +48,13 @@ export class WakeupSubscriber {
       this.logger.warn('ignoring malformed wakeup'); // never log the payload
       return;
     }
-    this.handler(parsed.stationId, parsed.commandId).catch((err: unknown) =>
+    // A wakeup is a hint from the Coordinator's job span: delivery continues that trace (ADR 0010).
+    const parent = extractContext({ ...(parsed.traceparent && { traceparent: parsed.traceparent }), ...(parsed.correlationId && { 'x-correlation-id': parsed.correlationId }) });
+    withSpan(
+      'command.wakeup',
+      { kind: SpanKind.CONSUMER, parent, attributes: { 'csms.station_id': parsed.stationId, 'csms.command_id': parsed.commandId } },
+      () => this.handler(parsed.stationId, parsed.commandId),
+    ).catch((err: unknown) =>
       this.logger.error({ stationId: parsed.stationId, commandId: parsed.commandId, err: (err as Error).message }, 'wakeup delivery failed'),
     );
   }

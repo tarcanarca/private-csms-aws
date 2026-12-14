@@ -27,6 +27,7 @@ import {
   type InternalCommandView,
 } from '@csms/contracts';
 
+import { routeSpanName, tracedFetch } from '@csms/observability';
 import type { CapabilityReportPort } from './capability-probe.js';
 /** The only way the gateway talks to the domain. Everything else is protocol work. */
 export interface ControlPort {
@@ -165,7 +166,7 @@ export class HttpControlClient implements ControlPort, ConnectivityPort, Capabil
   }
   private async fetchControl(method: 'GET' | 'POST', path: string, payload: unknown, timeoutMs: number): Promise<Response> {
     try {
-      return await fetch(new URL(path, this.baseUrl), {
+      return await tracedFetch(routeSpanName(method, path), new URL(path, this.baseUrl), {
         method,
         headers: {
           authorization: `Bearer ${this.token}`,
