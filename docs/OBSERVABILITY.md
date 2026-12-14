@@ -22,12 +22,13 @@ Telemetry is off unless `TELEMETRY_ENABLED=true`. `npm run local:up` sets it and
 | `TELEMETRY_SAMPLE_RATIO` | `1` | share of root traces recorded |
 | `TELEMETRY_HEARTBEAT_SAMPLE_RATIO` | `0.05` | the same for root spans named `ocpp.call Heartbeat` |
 | `TELEMETRY_METRIC_INTERVAL_MS` | `60000` | metric export interval (minimum 1000) |
+| `SUMMARY_INTERVAL_MS` | `30000` | Coordinator only: how often the operational summary is read for the gauges |
 
 ## 2. Traces
 
 | Span | Kind | Started by | Parent |
 |---|---|---|---|
-| `ocpp.call <Action>` | SERVER | Gateway, one per station CALL | none (chargers send no context). Attributes: `ocpp.message_type`, `ocpp.version`, `ocpp.message_id`, `csms.station_id`, `csms.connection_id`, `ocpp.reply` |
+| `ocpp.call <Action>` | SERVER | Gateway, one per station CALL (an unsupported action is named `ocpp.call Unsupported`) | none (chargers send no context). Attributes: `ocpp.message_type`, `ocpp.version`, `ocpp.message_id`, `csms.station_id`, `csms.connection_id`, `ocpp.result` (`accepted`, `denied`, `callerror`, `timeout`), `ocpp.error_category`. A `callerror` or `timeout` marks the span failed |
 | `<METHOD> <route template>` | CLIENT | `tracedFetch` in Gateway, Processor, Coordinator | the active span |
 | `<METHOD> <route template>` | SERVER | Control, every request except `/healthz` and `/readyz` | the caller's `traceparent` |
 | `sqs.publish inbound` | PRODUCER | Gateway publisher | the active span |
@@ -43,34 +44,39 @@ Span names are low-cardinality: route templates, never URLs or IDs. IDs are attr
 
 ## 3. Metrics
 
-Allowed labels: `service`, `messageType`, `ocppVersion`, `result`, `mode`, `outcome`, `category`, `state`, `type`, `severity`, `reason`, `loop`, `queue`. Anything else is rejected by `packages/observability/src/metrics.ts`. Names start with `csms.`. Units: `ms` for durations, `s` for ages, `1` for counts.
+Allowed labels: `service`, `messageType`, `ocppVersion`, `result`, `mode`, `outcome`, `category`, `state`, `type`, `severity`, `reason`, `loop`, `queue`, `route`. Anything else is rejected by `packages/observability/src/metrics.ts`. Names start with `csms.`. Units: `ms` for durations unless the unit column says otherwise, `s` for ages, `1` for counts. `service` is not used as a label: the SDK sets the `service.name` resource attribute on every metric.
+
+Label values are fixed words. `messageType` is a supported OCPP action or `Unsupported` (a station can send any text as an action, so the raw name never becomes a label). `route` is a route template or `unmatched`.
 
 | Metric | Type | Labels | Emitted by | Why | Status |
 |---|---|---|---|---|---|
-| `csms.ocpp.call.duration` | histogram | messageType, ocppVersion, mode, result | Gateway | Availability SLI and the sync budget of the Gateway to Control call | Planned (task 4) |
-| `csms.ocpp.call.total` | counter | messageType, ocppVersion, mode, result | Gateway | Availability SLI | Planned (task 4) |
-| `csms.gateway.sockets.active` | gauge | none | Gateway | Autoscaling input (architecture section 9) | Planned (task 4) |
-| `csms.gateway.connections.total` | counter | ocppVersion, reason | Gateway | Connect and disconnect rate, reconnect storms | Planned (task 4) |
-| `csms.gateway.event_loop_lag` | histogram | none | Gateway | Autoscaling input | Planned (task 4) |
-| `csms.sqs.enqueue.failures` | counter | queue | Gateway | The case where we refuse to acknowledge | Planned (task 4) |
-| `csms.redis.lease.renew_failures`, `csms.redis.lease.conflicts` | counter | none | Gateway | Fencing and Redis health | Planned (task 4) |
-| `csms.inbound.message.age` | histogram | queue | Processor | Queue delay SLI, from `receivedAt` | Planned (task 4) |
-| `csms.inbound.outcome` | counter | outcome (`applied`, `duplicate`, `retry`, `poison`) | Processor | Duplicates, retries, DLQ-bound messages | Planned (task 4) |
-| `csms.inbox.payload_conflict` | counter | none | Control | A conflicting duplicate, also raises `InboxConflict` | Planned (task 4) |
-| `csms.http.server.duration` | histogram | result | Control | Request latency | Planned (task 5) |
-| `csms.db.pool.wait`, `csms.db.pool.active` | histogram, gauge | none | Control | Pool pressure | Planned (task 5) |
-| `csms.lock.station.wait` | histogram | none | Control | Contention on `lockStation()` (L1) | Planned (task 5) |
-| `csms.lock.optimistic.retries` | counter | type | Control | Contention on optimistic updates (L2) | Planned (task 5) |
-| `csms.seq_gap.detected` | counter | none | Control | Transaction-completeness SLI | Planned (task 5) |
-| `csms.outbox.unpublished`, `csms.outbox.oldest_age` | gauge | none | Coordinator | A stuck outbox | Planned (task 5) |
-| `csms.loop.last_success_timestamp` | gauge | loop | Coordinator | A silent loop | Planned (task 5) |
-| `csms.sweep.moved` | counter | category | Coordinator | What the sweep closed | Planned (task 5) |
-| `csms.command.terminal` | counter | state | Coordinator | Command outcome mix | Planned (task 5) |
-| `csms.command.ack_to_completion` | histogram | none | Coordinator | Command delivery SLI | Planned (task 5) |
-| `csms.stations.offline` | gauge | none | Coordinator, from `GET /internal/operations/summary` | P0: offline chargers | Planned (task 5) |
-| `csms.sessions.incomplete` | gauge | none | Coordinator, from the summary | P0: incomplete sessions | Planned (task 5) |
-| `csms.reservations.pending_unsynced` | gauge | none | Coordinator, from the summary | P0: reservations the charger has not confirmed | Planned (task 5) |
-| `csms.incidents.open` | gauge | type, severity | Coordinator, from the summary | P0: open incidents | Planned (task 6) |
+| `csms.ocpp.call.total` | counter | messageType, ocppVersion, mode (`sync`, `async`, `local`), result (`accepted`, `denied`, `callerror`, `timeout`), category (`protocol`, `dependency`, `internal`; only with `callerror` or `timeout`) | Gateway | Availability SLI. `denied` is a CALLRESULT whose decision is not `Accepted` (Boot `Pending` or `Rejected`, Authorize or StartTransaction not `Accepted`); it is a valid answer. `protocol` is a station's own mistake. Good events: `accepted`, `denied`. Eligible events: all except `callerror` with category `protocol` | Built |
+| `csms.ocpp.call.duration` | histogram, ms | same as above | Gateway | The sync budget of the Gateway to Control call, from CALL arrival to the reply being ready | Built |
+| `csms.gateway.sockets.active` | gauge | none | Gateway | Autoscaling input (architecture section 9) | Built |
+| `csms.gateway.connections.total` | counter | outcome (`connected`, `disconnected`, `rejected`), ocppVersion (not on `rejected`), reason | Gateway | Connect and disconnect rate, reconnect storms. Disconnect reasons: `normal` (1000, 1001, 1005), `superseded` (4000), `abnormal`. Rejection reasons: `bad_station_id`, `no_subprotocol`, `insecure_transport`, `credentials_missing`, `auth_failed`, `auth_unavailable`, `draining` | Built |
+| `csms.gateway.event_loop_lag` | gauge, ms | none | Gateway | p99 event-loop delay since the last collection. Autoscaling input | Built |
+| `csms.sqs.enqueue.failures` | counter | queue (`inbound`) | Gateway (publisher) | The case where we refuse to acknowledge | Built |
+| `csms.redis.lease.renew_failures` | counter | none | Gateway | Redis health for ownership | Built |
+| `csms.redis.lease.conflicts` | counter | none | Gateway | A lease found superseded: fencing in action | Built |
+| `csms.inbound.message.age` | histogram, s | queue (`inbound`) | Processor | Queue delay SLI: time from the Gateway receiving the CALL (`receivedAt`) to a processing attempt starting. A retried message is recorded again. A negative age (clock skew) is recorded as 0 | Built |
+| `csms.inbound.outcome` | counter | outcome (`applied`, `duplicate`, `stale`, `no_transaction`, `buffered` from Control; `retry`; `poison`) | Processor | Duplicates, retries, messages bound for the DLQ | Built |
+| `csms.inbox.payload_conflict` | counter | none | Control | A conflicting duplicate (422). Task 7 also raises `InboxConflict` | Built |
+| `csms.http.server.duration` | histogram, ms | route, result (`2xx`, `3xx`, `4xx`, `5xx`) | Control (any Fastify service using `instrumentHttpServer`) | Request latency by route. Health checks are excluded | Built |
+| `csms.db.pool.active`, `csms.db.pool.waiting` | gauge | none | Control, Coordinator | Pool pressure: connections checked out, requests queued | Built |
+| `csms.lock.station.wait` | histogram, ms | none | Control | Time `lockStation()` took, including waiting for the row lock (L1) | Built |
+| `csms.lock.optimistic.conflicts` | counter | type (`access`, `command`, `reservation`) | Control | An optimistic update found a newer row version (L2). Not every conflict is retried | Built |
+| `csms.seq_gap.detected` | counter | none | Control | A 2.0.1 TransactionEvent was buffered behind a missing Started or seqNo. Counts events, not gaps | Built |
+| `csms.command.terminal` | counter | state | Control (persistence) | Commands reaching a terminal state, counted where the row changes | Built |
+| `csms.command.dispatch_to_completion` | histogram, s | none | Control (persistence) | Command delivery SLI: time from dispatch to observed completion | Built |
+| `csms.sweep.moved` | counter | category (`expired`, `indeterminate`, `failed`, `reservations_expired`) | Coordinator | What the sweep closed | Built |
+| `csms.loop.last_success_timestamp` | gauge, s | loop (`outbox`, `sweep`, `jobs`, `summary`) | Coordinator | Unix time of the last tick that did not throw. A silent loop is otherwise invisible. Set when the loop starts, so a stuck first tick shows as growing age | Built |
+| `csms.outbox.unpublished`, `csms.outbox.oldest_age` | gauge, 1 and s | none | Coordinator, from `GET /internal/operations/summary` | A stuck outbox. Counts `CommandRequested` rows only. Age is 0 when nothing is waiting | Built |
+| `csms.stations.offline` | gauge | none | Coordinator, from the summary | P0: Accepted stations seen before and not within two heartbeat intervals. A station never seen is not counted | Built |
+| `csms.sessions.incomplete` | gauge | none | Coordinator, from the summary | P0: 2.0.1 sessions whose stored `Ended` is not applied | Built |
+| `csms.reservations.pending_unsynced` | gauge | none | Coordinator, from the summary | P0: reservations the charger has not confirmed or cancelled | Built |
+| `csms.incidents.open` | gauge | type, severity | Coordinator, from the summary | P0: open incidents | Planned (task 6); the summary already carries the field, empty until then |
+
+The Coordinator's gauges come from one summary read every `SUMMARY_INTERVAL_MS` (default 30000). If the read keeps failing, the gauges stop reporting after three intervals instead of repeating a stale value, and the "missing data" alarm (task 9) fires.
 
 From AWS, used by alarms and not re-emitted: SQS `ApproximateAgeOfOldestMessage` and DLQ depth, ALB 5xx, ECS desired and running count, RDS CPU, connections, free storage and failover, ElastiCache health.
 
@@ -82,10 +88,12 @@ JSON, one object per line, `service` on every line. Inside a span the logger add
 
 | `event` | Level | When | Status |
 |---|---|---|---|
-| `ocpp.call.completed` | info | after every station CALL; fields `messageType`, `result`, `durationMs` | Planned (task 4) |
-| `ocpp.call.failed` | warn | a CALLERROR was sent; field `errorCode` | Planned (task 4) |
-| `inbox.payload_conflict` | warn | same idempotency key, different payload | Planned (task 4) |
-| `command.claim_rejected` | warn | a claim lost to fencing or state | Planned (task 4) |
+| `ocpp.call.completed` | info (debug for Heartbeat) | one per station CALL that was answered with a CALLRESULT; fields `messageType`, `ocppMessageId`, `result`, `durationMs` | Built |
+| `ocpp.call.failed` | warn (info when `category` is `protocol`) | the CALL was answered with a CALLERROR; adds `category` and `errorCode` | Built |
+| `gateway.connected`, `gateway.disconnected` | info | a station WebSocket opened or closed (`code` on close) | Built |
+| `inbound.rejected` | error | a queue message was refused for good (`reason`: `invalid_envelope`, `refused_by_control`); it goes to the DLQ after `maxReceiveCount` receives | Built |
+| `inbox.payload_conflict` | warn | same idempotency key, different payload | Built |
+| `command.claim_rejected` | warn (info for `not_claimable`, `capability_pending`) | a claim lost to fencing or state; field `reason` | Built |
 | `reconcile.action` | info | every action a detector took (audit) | Planned (task 7) |
 | `incident.opened`, `incident.acknowledged`, `incident.resolved` | info | every incident transition (audit); fields `incidentId`, `type`, `severity`, `actor` | Planned (tasks 7, 8) |
 

@@ -16,6 +16,8 @@ export interface CoordinatorConfig {
   outboxBatch: number;
   outboxSendTimeoutMs: number;
   sweepIntervalMs: number;
+  /** How often the operational summary is read to refresh the P0 gauges (ADR 0010 D5). */
+  summaryIntervalMs: number;
 }
 function required(env: NodeJS.ProcessEnv, key: string): string {
   const v = env[key];
@@ -57,5 +59,6 @@ export function loadConfig(env: NodeJS.ProcessEnv = process.env): CoordinatorCon
     outboxBatch: int(env, 'OUTBOX_BATCH', 50, 1_000),
     outboxSendTimeoutMs,
     sweepIntervalMs: int(env, 'SWEEP_INTERVAL_MS', 15_000),
+    summaryIntervalMs: int(env, 'SUMMARY_INTERVAL_MS', 30_000),
   };
 }

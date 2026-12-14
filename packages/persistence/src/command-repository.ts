@@ -28,6 +28,7 @@ import type { CommandObservations } from '@csms/domain-sessions';
 import { withTransaction, type Pool, type Queryable } from './db.js';
 import { applyReservationOperationResult } from './reservation-outcome.js';
 import { currentTraceparent } from '@csms/observability';
+import { commandDispatchToCompletion, commandTerminal, optimisticConflicts } from './telemetry.js';
 
 interface CommandRow {
   id: string;
@@ -154,6 +155,7 @@ export function commandTx(q: Queryable): CommandTx {
        RETURNING id, command_type, reservation_id`,
       [to, Array.isArray(from) ? from : [from], ...params],
     );
+    if (rows.length > 0 && TERMINAL_LIST.includes(to)) commandTerminal.add(rows.length, { state: to });
     return rows;
   }
   async function sweep(from: CommandState | CommandState[], to: CommandState, where: string, params: unknown[]): Promise<number> {
@@ -168,18 +170,24 @@ export function commandTx(q: Queryable): CommandTx {
        WHERE id = $1 AND row_version = $3 RETURNING ${COMMAND_COLUMNS}`,
       [id, to, expectedVersion, now],
     );
+    if (!rows[0]) optimisticConflicts.add(1, { type: 'command' });
+    else if (TERMINAL_LIST.includes(to)) commandTerminal.add(1, { state: to });
     return rows[0] ? toCommand(rows[0]) : null;
   }
 
   /** Completes one command via a conditional UPDATE (state still observable). */
   async function complete(id: string, matchedSessionId: string | null, now: string): Promise<boolean> {
-    const { rowCount } = await q.query(
+    const { rows } = await q.query<{ dispatched_at: Date | null }>(
       `UPDATE operation.remote_command SET state = 'Completed', matched_session_id = COALESCE($2::uuid, matched_session_id),
          row_version = row_version + 1, updated_at = $3::timestamptz, dispatch_payload = '{}'::jsonb
-       WHERE id = $1 AND state = ANY($4::text[])`,
+       WHERE id = $1 AND state = ANY($4::text[]) RETURNING dispatched_at`,
       [id, matchedSessionId, now, OBSERVABLE_STATES],
     );
-    return (rowCount ?? 0) > 0;
+    if (!rows[0]) return false;
+    commandTerminal.add(1, { state: 'Completed' });
+    const dispatchedAt = rows[0].dispatched_at;
+    if (dispatchedAt) commandDispatchToCompletion.record(Math.max(0, (new Date(now).getTime() - dispatchedAt.getTime()) / 1000));
+    return true;
   }
 
   /**

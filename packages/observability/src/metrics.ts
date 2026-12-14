@@ -19,6 +19,7 @@ export const ALLOWED_METRIC_LABELS = [
   'reason',
   'loop',
   'queue',
+  'route',
 ] as const;
 export type MetricLabel = (typeof ALLOWED_METRIC_LABELS)[number];
 export type MetricLabels = Partial<Record<MetricLabel, string>>;
@@ -56,22 +57,35 @@ function meter() {
   return metrics.getMeter(METER);
 }
 
+/**
+ * The metrics API has no proxy provider: an instrument made before the SDK started stays a no-op for good. Instruments are
+ * therefore created on first use and again when the global provider changes (the SDK starting, or a test installing its own).
+ */
+function perProvider<T>(create: () => T): () => T {
+  let cached: { provider: unknown; instrument: T } | undefined;
+  return () => {
+    const provider = metrics.getMeterProvider();
+    if (cached?.provider !== provider) cached = { provider, instrument: create() };
+    return cached.instrument;
+  };
+}
+
 export function createCounter(name: string, description: string, unit = '1'): CsmsCounter {
-  let c: Counter | undefined;
+  const get = perProvider<Counter>(() => meter().createCounter(name, { description, unit }));
   return {
     add(value, labels) {
-      const attrs = checkMetricLabels(labels as Record<string, string> | undefined);
-      (c ??= meter().createCounter(name, { description, unit })).add(value, attrs);
+      get().add(value, checkMetricLabels(labels as Record<string, string> | undefined));
     },
   };
 }
 
 export function createHistogram(name: string, description: string, unit = 'ms', boundaries?: number[]): CsmsHistogram {
-  let h: Histogram | undefined;
+  const get = perProvider<Histogram>(() =>
+    meter().createHistogram(name, { description, unit, ...(boundaries && { advice: { explicitBucketBoundaries: boundaries } }) }),
+  );
   return {
     record(value, labels) {
-      const attrs = checkMetricLabels(labels as Record<string, string> | undefined);
-      (h ??= meter().createHistogram(name, { description, unit, ...(boundaries && { advice: { explicitBucketBoundaries: boundaries } }) })).record(value, attrs);
+      get().record(value, checkMetricLabels(labels as Record<string, string> | undefined));
     },
   };
 }

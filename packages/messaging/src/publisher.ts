@@ -1,6 +1,6 @@
 import { SendMessageCommand, type SQSClient } from '@aws-sdk/client-sqs';
 import type { InboundEventEnvelope } from '@csms/contracts';
-import { SpanKind, withSpan } from '@csms/observability';
+import { SpanKind, createCounter, withSpan } from '@csms/observability';
 import { traceMessageAttributes } from './trace.js';
 
 /** Port the gateway uses to hand an async OCPP message to the durable queue. */
@@ -8,6 +8,9 @@ export interface InboundPublisher {
   /** Resolves only after SQS accepted the message. Throws PublishUnavailableError otherwise. */
   publish(envelope: InboundEventEnvelope): Promise<void>;
 }
+
+/** The case where the gateway refuses to acknowledge an async OCPP message (architecture section 5). */
+const enqueueFailures = createCounter('csms.sqs.enqueue.failures', 'SQS publishes that failed or timed out');
 
 export class PublishUnavailableError extends Error {
   constructor(message: string, options?: ErrorOptions) {
@@ -44,6 +47,7 @@ export class SqsInboundPublisher implements InboundPublisher {
           ),
       );
     } catch (err) {
+      enqueueFailures.add(1, { queue: 'inbound' });
       throw new PublishUnavailableError(`SQS publish failed: ${(err as Error).message}`, { cause: err });
     }
   }

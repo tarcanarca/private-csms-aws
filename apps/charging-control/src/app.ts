@@ -28,7 +28,7 @@ import {
 } from '@csms/domain-access';
 import { DEFAULT_COMMAND_TIMINGS } from '@csms/domain-commands';
 import { DEFAULT_RESERVATION_TIMINGS } from '@csms/domain-reservations';
-import { instrumentHttpServer, type HookableApp, type Logger } from '@csms/observability';
+import { createCounter, instrumentHttpServer, type HookableApp, type Logger } from '@csms/observability';
 import { StationAlreadyExistsError } from '@csms/domain-stations';
 import { ConflictingEventError, decodeSessionCursor, UnknownTransactionError } from '@csms/domain-sessions';
 import {
@@ -37,6 +37,7 @@ import {
   PgStationCapabilityRepository,
   PgCommandRepository,
   PgInboundEventRepository,
+  PgOperationsSummaryRepository,
   PgReservationRepository,
   PgSessionReadRepository,
   PgSessionRepository,
@@ -69,7 +70,11 @@ import {
   ReservationRefusedError,
   ReservationService,
 } from './reservation-service.js';
+import { OperationsService } from './operations-service.js';
 import { StationService } from './station-service.js';
+
+/** Same idempotency key with a different payload: never overwritten, answered 422 and dead-lettered (architecture section 7). */
+const inboxPayloadConflicts = createCounter('csms.inbox.payload_conflict', 'Inbound events that reused an idempotency key with another payload');
 
 function tokenMatches(header: string | undefined, expected: string): boolean {
   const presented = header?.startsWith('Bearer ') ? header.slice(7) : '';
@@ -135,6 +140,7 @@ export function buildApp(deps: {
     ...(deps.clock && { clock: deps.clock }),
   });
   const sessionQueries = new SessionQueryService(new PgSessionReadRepository(pool));
+  const operations = new OperationsService(new PgOperationsSummaryRepository(pool), config.policy, deps.clock);
   const app = Fastify({
     loggerInstance: logger as unknown as FastifyBaseLogger,
     bodyLimit: 64 * 1024,
@@ -180,7 +186,8 @@ export function buildApp(deps: {
       return reply.code(409).send({ error: { code: 'unknown_transaction', message: err.message } });
     }
     if (err instanceof ConflictingEventError) {
-      req.log.warn({ err: err.message }, 'conflicting inbound event');
+      inboxPayloadConflicts.add(1);
+      req.log.warn({ event: 'inbox.payload_conflict', err: err.message }, 'conflicting inbound event');
       return reply.code(422).send({ error: { code: 'conflicting_event', message: err.message } });
     }
     if (err instanceof TagNotEligibleError) {
@@ -304,6 +311,8 @@ export function buildApp(deps: {
     z.object({ state: z.literal('Queued') }).parse(req.query);
     return { items: await commands.internalListQueuedForStation(stationId) };
   });
+  // The counts behind the operational gauges. The Coordinator is the single emitter (ADR 0010 D5).
+  app.get('/internal/operations/summary', async () => operations.summary());
   // The Coordinator's sweep also closes reservations past their expiry (ADR 0009 D11).
   app.post('/internal/commands/sweep', async () => ({ ...(await commands.sweep()), reservationsExpired: await reservationService.sweepExpired() }));
   app.get('/internal/commands/:id', async (req, reply) => {

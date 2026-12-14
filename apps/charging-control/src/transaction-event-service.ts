@@ -19,6 +19,10 @@ import {
 } from '@csms/domain-sessions';
 import type { AccessService } from './access-service.js';
 import { DEFAULT_OBSERVATION, type ObservationOptions } from './session-service.js';
+import { createCounter } from '@csms/observability';
+
+/** An OCPP 2.0.1 TransactionEvent arrived before the Started or an earlier seqNo (ADR 0007 R2) and was buffered. */
+const seqGapDetected = createCounter('csms.seq_gap.detected', 'TransactionEvents buffered behind a missing Started or seqNo');
 
 export type TransactionEventOutcome = 'applied' | 'duplicate' | 'buffered' | 'stale';
 
@@ -169,7 +173,13 @@ export async function ingestTransactionEvent(
     log?.warn({ stationId, transactionId, seqNo: data.seqNo, base: stream.baseSeqNo, ended: stream.endedSeqNo }, 'TransactionEvent outside the Started..Ended range');
     return { outcome: 'stale', stream };
   }
-  return { outcome: applied.includes(data.seqNo) ? 'applied' : 'buffered', stream };
+  if (!applied.includes(data.seqNo)) {
+    // Stored but not applied: the Started or an earlier seqNo has not arrived. The incident detector (Phase 6 task 7) decides
+    // when waiting has gone on too long; this counts how often events arrive ahead of a gap.
+    seqGapDetected.add(1);
+    return { outcome: 'buffered', stream };
+  }
+  return { outcome: 'applied', stream };
 }
 
 function requireSession(s: Session201 | null, transactionId: string): Session201 {

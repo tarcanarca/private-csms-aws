@@ -2,7 +2,7 @@ import { telemetry } from './telemetry.js';
 import type { SQSClient } from '@aws-sdk/client-sqs';
 import { assertRedrivePolicy, createSqsClient, QueueConsumer, readLease, WakeupPublisher } from '@csms/messaging';
 import { createLogger } from '@csms/observability';
-import { createPool } from '@csms/persistence';
+import { createPool, registerPoolMetrics } from '@csms/persistence';
 import { loadConfig } from './config.js';
 import { Coordinator } from './coordinator.js';
 import { HttpControlClient } from './control-client.js';
@@ -10,6 +10,8 @@ import { HealthServer } from './health.js';
 import { createJobHandler } from './job-handler.js';
 import { OutboxPublisher } from './outbox-publisher.js';
 import { createRedis } from './redis.js';
+import { registerLoopMetrics } from './loop.js';
+import { SummaryGauges } from './summary-gauges.js';
 import { SweepRunner } from './sweep.js';
 
 /**
@@ -37,6 +39,7 @@ try {
 }
 
 const pool = createPool(config.databaseUrl, 2); // statement_timeout 5000 ms is set by createPool
+registerPoolMetrics(pool);
 const loops: ConstructorParameters<typeof Coordinator>[0] = [
   {
     name: 'outbox',
@@ -48,6 +51,11 @@ const loops: ConstructorParameters<typeof Coordinator>[0] = [
   },
   { name: 'sweep', loop: new SweepRunner(control, logger, config.sweepIntervalMs) },
 ];
+// The single emitter of the P0 gauges (ADR 0010 D5), and the heartbeat of every loop.
+registerLoopMetrics();
+const gauges = new SummaryGauges(control, logger, config.summaryIntervalMs);
+gauges.register();
+loops.push({ name: 'summary', loop: gauges });
 const closers: Array<() => Promise<void>> = [];
 
 const redis = createRedis(config.redisUrl, REDIS_COMMAND_TIMEOUT_MS, logger);

@@ -4,6 +4,7 @@ import type { Redis } from 'ioredis';
 import type { GatewayConfig } from './config.js';
 import type { ConnectionContext, ConnectionLifecycle } from './server.js';
 import { LeaseManager, type RenewResult } from './lease.js';
+import { leaseConflicts, leaseRenewFailures } from './metrics.js';
 import { closeRedis, createRedisClient, throttledWarn } from './redis-client.js';
 import { WakeupSubscriber } from './wakeup.js';
 
@@ -121,11 +122,13 @@ export class GatewayOwnership implements ConnectionLifecycle {
     } catch (err) {
       o.registered = false;
       o.failures++;
+      leaseRenewFailures.add(1);
       this.warn('lease-register', { stationId, err: (err as Error).message }, 'lease register failed, retrying in the background');
       return true;
     }
   }
   private supersede(o: Owned): false {
+    leaseConflicts.add(1);
     this.logger.info({ stationId: o.ctx.stationId, connectionId: o.ctx.connectionId }, 'lease superseded, closing');
     this.stop1(o);
     o.ctx.close(CLOSE_SUPERSEDED, 'Superseded by a newer connection');
@@ -165,6 +168,7 @@ export class GatewayOwnership implements ConnectionLifecycle {
         }
       } catch (err) {
         o.failures++;
+        leaseRenewFailures.add(1);
         this.warn('lease-renew', { stationId, err: (err as Error).message }, 'lease renew failed');
       }
     }
