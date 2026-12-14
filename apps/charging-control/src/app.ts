@@ -1,5 +1,6 @@
 import { createHash, timingSafeEqual } from 'node:crypto';
 import {
+  AcknowledgeIncidentRequestSchema,
   AuthenticateStationRequestSchema,
   AuthorizeRequestSchema,
   BootRequestSchema,
@@ -14,6 +15,12 @@ import {
   InboundEventEnvelopeSchema,
   RemoteStartRequestSchema,
   RemoteStopRequestSchema,
+  ResolveIncidentRequestSchema,
+  IncidentSeveritySchema,
+  IncidentStateSchema,
+  IncidentTypeSchema,
+  type IncidentListViewType,
+  type IncidentView,
   ReservationLifecycleSchema,
   StartTransactionRequestSchema,
   StationIdSchema,
@@ -27,6 +34,7 @@ import {
   VersionConflictError,
 } from '@csms/domain-access';
 import { DEFAULT_COMMAND_TIMINGS } from '@csms/domain-commands';
+import { DEFAULT_INCIDENT_THRESHOLDS, IncidentStateError, decodeIncidentCursor, encodeIncidentCursor, type StoredIncident } from '@csms/domain-incidents';
 import { DEFAULT_RESERVATION_TIMINGS } from '@csms/domain-reservations';
 import { createCounter, instrumentHttpServer, type HookableApp, type Logger } from '@csms/observability';
 import { StationAlreadyExistsError } from '@csms/domain-stations';
@@ -36,6 +44,8 @@ import {
   PgAuthorizationEvidenceRepository,
   PgStationCapabilityRepository,
   PgCommandRepository,
+  PgIncidentDetectionRepository,
+  PgIncidentRepository,
   PgInboundEventRepository,
   PgOperationsSummaryRepository,
   PgReservationRepository,
@@ -70,6 +80,7 @@ import {
   ReservationRefusedError,
   ReservationService,
 } from './reservation-service.js';
+import { DEFAULT_ACTOR, IncidentService } from './incident-service.js';
 import { OperationsService } from './operations-service.js';
 import { StationService } from './station-service.js';
 
@@ -97,7 +108,7 @@ function isDependencyFailure(err: unknown): boolean {
 export function buildApp(deps: {
   pool: Pool;
   config: Pick<ControlConfig, 'internalApiToken' | 'operatorApiToken' | 'policy' | 'idTagPepper'> &
-    Partial<Pick<ControlConfig, 'commandTimings' | 'authorizationEvidenceWindowMs' | 'reservationsEnabled' | 'reservationExpiryMinSeconds' | 'reservationExpiryMaxSeconds'>>;
+    Partial<Pick<ControlConfig, 'commandTimings' | 'authorizationEvidenceWindowMs' | 'reservationsEnabled' | 'reservationExpiryMinSeconds' | 'reservationExpiryMaxSeconds' | 'incidentThresholds'>>;
   logger: Logger;
   clock?: () => Date;
 }): FastifyInstance {
@@ -140,6 +151,13 @@ export function buildApp(deps: {
     ...(deps.clock && { clock: deps.clock }),
   });
   const sessionQueries = new SessionQueryService(new PgSessionReadRepository(pool));
+  const incidentService = new IncidentService(
+    new PgIncidentRepository(pool),
+    new PgIncidentDetectionRepository(pool),
+    config.incidentThresholds ?? DEFAULT_INCIDENT_THRESHOLDS,
+    logger,
+    deps.clock,
+  );
   const operations = new OperationsService(new PgOperationsSummaryRepository(pool), config.policy, deps.clock);
   const app = Fastify({
     loggerInstance: logger as unknown as FastifyBaseLogger,
@@ -188,7 +206,20 @@ export function buildApp(deps: {
     if (err instanceof ConflictingEventError) {
       inboxPayloadConflicts.add(1);
       req.log.warn({ event: 'inbox.payload_conflict', err: err.message }, 'conflicting inbound event');
+      // An operator decides what a contradicting duplicate means (ADR 0010 D8). Never throws, never delays the answer.
+      const body = (req.body ?? {}) as { idempotencyKey?: unknown; stationId?: unknown; eventType?: unknown };
+      if (typeof body.idempotencyKey === 'string' && body.idempotencyKey.length >= 1 && body.idempotencyKey.length <= 300) {
+        const station = StationIdSchema.safeParse(body.stationId);
+        void incidentService.raiseInboxConflict({
+          idempotencyKey: body.idempotencyKey,
+          stationId: station.success ? station.data : null,
+          eventType: typeof body.eventType === 'string' && /^[A-Za-z]{1,40}$/.test(body.eventType) ? body.eventType : null,
+        });
+      }
       return reply.code(422).send({ error: { code: 'conflicting_event', message: err.message } });
+    }
+    if (err instanceof IncidentStateError) {
+      return reply.code(409).send({ error: { code: 'incident_resolved', message: err.message } });
     }
     if (err instanceof TagNotEligibleError) {
       return reply.code(422).send({ error: { code: 'tag_not_eligible', message: err.message } });
@@ -311,6 +342,8 @@ export function buildApp(deps: {
     z.object({ state: z.literal('Queued') }).parse(req.query);
     return { items: await commands.internalListQueuedForStation(stationId) };
   });
+  // One detector run (ADR 0010 D8, D9). Idempotent and safe on several Coordinator replicas; it never changes a session.
+  app.post('/internal/operations/reconcile', async () => incidentService.reconcile());
   // The counts behind the operational gauges. The Coordinator is the single emitter (ADR 0010 D5).
   app.get('/internal/operations/summary', async () => operations.summary());
   // The Coordinator's sweep also closes reservations past their expiry (ADR 0009 D11).
@@ -393,6 +426,45 @@ export function buildApp(deps: {
     const { id } = idParam.parse(req.params);
     const { rowVersion } = VersionedRequestSchema.parse(req.body);
     return access.setTagBlocked(id, false, rowVersion);
+  });
+
+  // Operational incidents (ADR 0010 D8). The shared operator token names no person, so `actor` is for the audit trail only.
+  const incidentView = (i: StoredIncident): IncidentView => ({ ...i });
+  app.get('/api/v1/incidents', async (req): Promise<IncidentListViewType> => {
+    const q = z
+      .object({
+        limit: z.coerce.number().int().min(1).max(200).default(50),
+        before: z
+          .string()
+          .transform((raw, ctx) => decodeIncidentCursor(raw) ?? (ctx.addIssue({ code: 'custom', message: 'invalid cursor' }), z.NEVER))
+          .optional(),
+        state: IncidentStateSchema.optional(),
+        type: IncidentTypeSchema.optional(),
+        severity: IncidentSeveritySchema.optional(),
+        stationId: StationIdSchema.optional(),
+      })
+      .parse(req.query);
+    const rows = await incidentService.list({
+      limit: q.limit,
+      ...(q.before !== undefined && { before: q.before }),
+      ...(q.state !== undefined && { state: q.state }),
+      ...(q.type !== undefined && { type: q.type }),
+      ...(q.severity !== undefined && { severity: q.severity }),
+      ...(q.stationId !== undefined && { stationId: q.stationId }),
+    });
+    const last = rows.at(-1);
+    return { items: rows.map(incidentView), nextBefore: last && rows.length === q.limit ? encodeIncidentCursor(last) : null };
+  });
+  app.get('/api/v1/incidents/:id', async (req) => incidentView(await incidentService.get(idParam.parse(req.params).id)));
+  app.post('/api/v1/incidents/:id/acknowledge', async (req) => {
+    const { id } = idParam.parse(req.params);
+    const body = AcknowledgeIncidentRequestSchema.parse(req.body ?? {});
+    return incidentView(await incidentService.acknowledge(id, body.actor ?? DEFAULT_ACTOR));
+  });
+  app.post('/api/v1/incidents/:id/resolve', async (req) => {
+    const { id } = idParam.parse(req.params);
+    const body = ResolveIncidentRequestSchema.parse(req.body ?? {});
+    return incidentView(await incidentService.resolve(id, body.actor ?? DEFAULT_ACTOR, body.reason));
   });
 
   // Sessions and connectors (read-only).

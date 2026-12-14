@@ -1,5 +1,6 @@
 import { MIN_PEPPER_BYTES } from '@csms/domain-access';
 import { DEFAULT_COMMAND_TIMINGS, type CommandTimings } from '@csms/domain-commands';
+import { DEFAULT_INCIDENT_THRESHOLDS, type IncidentThresholds } from '@csms/domain-incidents';
 import { DEFAULT_RESERVATION_TIMINGS } from '@csms/domain-reservations';
 import { DEFAULT_STATION_POLICY, type StationPolicy } from '@csms/domain-stations';
 
@@ -21,6 +22,8 @@ export interface ControlConfig {
   /** Bounds of the absolute expiry a reservation request may ask for (ADR 0009 D16). Deployment assumptions, not product rules. */
   reservationExpiryMinSeconds: number;
   reservationExpiryMaxSeconds: number;
+  /** When a condition becomes an operational incident (ADR 0010 D8). Defaults are not validated against real stations. */
+  incidentThresholds: IncidentThresholds;
 }
 
 function required(env: NodeJS.ProcessEnv, key: string): string {
@@ -70,6 +73,12 @@ export function loadConfig(env: NodeJS.ProcessEnv = process.env): ControlConfig 
     reservationsEnabled: boolFrom(env, 'RESERVATIONS_ENABLED', false),
     reservationExpiryMinSeconds,
     reservationExpiryMaxSeconds,
+    incidentThresholds: {
+      stationOfflineSeconds: intFrom(env, 'INCIDENT_STATION_OFFLINE_SECONDS', DEFAULT_INCIDENT_THRESHOLDS.stationOfflineSeconds),
+      sessionStaleSeconds: intFrom(env, 'INCIDENT_SESSION_STALE_SECONDS', DEFAULT_INCIDENT_THRESHOLDS.sessionStaleSeconds),
+      sequenceGapGraceSeconds: intFrom(env, 'INCIDENT_SEQUENCE_GAP_GRACE_SECONDS', DEFAULT_INCIDENT_THRESHOLDS.sequenceGapGraceSeconds),
+      reservationUnknownSeconds: intFrom(env, 'INCIDENT_RESERVATION_UNKNOWN_SECONDS', DEFAULT_INCIDENT_THRESHOLDS.reservationUnknownSeconds),
+    },
     commandTimings: {
       ...d,
       ttlDefaultSeconds,

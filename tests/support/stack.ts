@@ -2,6 +2,7 @@ import type { AddressInfo } from 'node:net';
 import { buildApp } from '@csms/charging-control';
 import { Coordinator, HttpControlClient as CoordinatorControlClient, OutboxPublisher, SweepRunner, createJobHandler, createRedis } from '@csms/comm-recon-coordinator';
 import { DEFAULT_COMMAND_TIMINGS, type CommandTimings } from '@csms/domain-commands';
+import { DEFAULT_INCIDENT_THRESHOLDS, type IncidentThresholds } from '@csms/domain-incidents';
 import { createPool, type Pool } from '@csms/persistence';
 import { createLogger, type Logger } from '@csms/observability';
 import { createEventHandler, HttpControlEventsClient } from '@csms/charging-event-processor';
@@ -54,6 +55,8 @@ export async function startControl(
   opts: {
     logger?: Logger;
     commandTimings?: Partial<CommandTimings>;
+    /** Incident thresholds; the defaults are minutes to hours, so tests that wait for one lower it. */
+    incidentThresholds?: Partial<IncidentThresholds>;
     /** Creating reservations is off by default, like in production (ADR 0009 D15). */
     reservations?: { enabled?: boolean; expiryMinSeconds?: number; expiryMaxSeconds?: number };
   } = {},
@@ -67,6 +70,7 @@ export async function startControl(
       policy: { heartbeatIntervalSeconds: 300, retryIntervalSeconds: 60 },
       idTagPepper: TEST_PEPPER,
       commandTimings: { ...DEFAULT_COMMAND_TIMINGS, ...opts.commandTimings },
+      incidentThresholds: { ...DEFAULT_INCIDENT_THRESHOLDS, ...opts.incidentThresholds },
       reservationsEnabled: opts.reservations?.enabled ?? false,
       ...(opts.reservations?.expiryMinSeconds !== undefined && { reservationExpiryMinSeconds: opts.reservations.expiryMinSeconds }),
       ...(opts.reservations?.expiryMaxSeconds !== undefined && { reservationExpiryMaxSeconds: opts.reservations.expiryMaxSeconds }),

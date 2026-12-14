@@ -11,6 +11,7 @@ import { createJobHandler } from './job-handler.js';
 import { OutboxPublisher } from './outbox-publisher.js';
 import { createRedis } from './redis.js';
 import { registerLoopMetrics } from './loop.js';
+import { ReconcileRunner } from './reconcile.js';
 import { SummaryGauges } from './summary-gauges.js';
 import { SweepRunner } from './sweep.js';
 
@@ -56,6 +57,8 @@ registerLoopMetrics();
 const gauges = new SummaryGauges(control, logger, config.summaryIntervalMs);
 gauges.register();
 loops.push({ name: 'summary', loop: gauges });
+// Control's incident detectors (ADR 0010 D8): detect and record, never change a session.
+loops.push({ name: 'reconcile', loop: new ReconcileRunner(control, logger, config.reconcileIntervalMs) });
 const closers: Array<() => Promise<void>> = [];
 
 const redis = createRedis(config.redisUrl, REDIS_COMMAND_TIMEOUT_MS, logger);
