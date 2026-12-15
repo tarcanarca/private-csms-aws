@@ -193,6 +193,7 @@ describe('Phase 6: trace propagation (ADR 0010)', () => {
   it('health checks are not traced', async () => {
     tracing.reset();
     expect((await fetch(`${control.url}/healthz`)).status).toBe(200);
-    expect(tracing.spans()).toHaveLength(0);
+    // Other spans may still be finishing from the previous test (queue polling, outcome publishing), so look for this path only.
+    expect(tracing.spans().filter((s) => s.attributes['url.path'] === '/healthz')).toHaveLength(0);
   });
 });
