@@ -1,4 +1,5 @@
 import type { OperationsSummary, OperationsSummaryRepository, SummaryQuery } from '@csms/domain-incidents';
+import { PgIncidentRepository } from './incident-repository.js';
 import type { Pool } from './db.js';
 
 /**
@@ -10,7 +11,7 @@ export class PgOperationsSummaryRepository implements OperationsSummaryRepositor
   constructor(private readonly pool: Pick<Pool, 'query'>) {}
 
   async read(query: SummaryQuery): Promise<Omit<OperationsSummary, 'generatedAt'>> {
-    const [stations, sessions, incomplete, reservations, outbox] = await Promise.all([
+    const [stations, sessions, incomplete, reservations, outbox, incidentsOpen] = await Promise.all([
       this.pool.query<{ total: number; online: number; offline: number; never: number }>(
         `SELECT count(*)::int AS total,
                 count(*) FILTER (WHERE last_seen_at >= $1::timestamptz)::int AS online,
@@ -36,6 +37,7 @@ export class PgOperationsSummaryRepository implements OperationsSummaryRepositor
            FROM messaging.outbox_event WHERE event_type = 'CommandRequested' AND published_at IS NULL`,
         [query.now],
       ),
+      new PgIncidentRepository(this.pool).countOpen(),
     ]);
     const s = stations.rows[0]!;
     const o = outbox.rows[0]!;
@@ -44,7 +46,7 @@ export class PgOperationsSummaryRepository implements OperationsSummaryRepositor
       sessions: { active: sessions.rows[0]!.active, incomplete: incomplete.rows[0]!.incomplete },
       reservations: { pendingUnsynced: reservations.rows[0]!.pending },
       outbox: { unpublished: o.unpublished, oldestAgeSeconds: o.oldest === null ? null : Math.max(0, o.oldest) },
-      incidentsOpen: [],
+      incidentsOpen,
     };
   }
 }

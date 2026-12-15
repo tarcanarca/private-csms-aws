@@ -18,6 +18,8 @@ export interface CoordinatorConfig {
   sweepIntervalMs: number;
   /** How often the operational summary is read to refresh the P0 gauges (ADR 0010 D5). */
   summaryIntervalMs: number;
+  /** How often Control's incident detectors run (ADR 0010 D8). */
+  reconcileIntervalMs: number;
 }
 function required(env: NodeJS.ProcessEnv, key: string): string {
   const v = env[key];
@@ -60,5 +62,6 @@ export function loadConfig(env: NodeJS.ProcessEnv = process.env): CoordinatorCon
     outboxSendTimeoutMs,
     sweepIntervalMs: int(env, 'SWEEP_INTERVAL_MS', 15_000),
     summaryIntervalMs: int(env, 'SUMMARY_INTERVAL_MS', 30_000),
+    reconcileIntervalMs: int(env, 'RECONCILE_INTERVAL_MS', 60_000),
   };
 }

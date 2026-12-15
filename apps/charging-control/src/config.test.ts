@@ -56,3 +56,26 @@ describe('loadConfig reservations (ADR 0009 D15, D16)', () => {
     expect(loadConfig({ ...base, RESERVATION_EXPIRY_MIN_SECONDS: '300', RESERVATION_EXPIRY_MAX_SECONDS: '300' }).reservationExpiryMaxSeconds).toBe(300);
   });
 });
+
+describe('loadConfig incident thresholds (ADR 0010 D8)', () => {
+  it('uses the documented defaults: offline 15 min, stale session 6 h, sequence gap grace 10 min, unknown reservation 15 min', () => {
+    expect(loadConfig(base).incidentThresholds).toEqual({
+      stationOfflineSeconds: 900,
+      sessionStaleSeconds: 21_600,
+      sequenceGapGraceSeconds: 600,
+      reservationUnknownSeconds: 900,
+    });
+  });
+  it('reads overrides', () => {
+    expect(
+      loadConfig({ ...base, INCIDENT_STATION_OFFLINE_SECONDS: '60', INCIDENT_SESSION_STALE_SECONDS: '120', INCIDENT_SEQUENCE_GAP_GRACE_SECONDS: '30', INCIDENT_RESERVATION_UNKNOWN_SECONDS: '45' }).incidentThresholds,
+    ).toEqual({ stationOfflineSeconds: 60, sessionStaleSeconds: 120, sequenceGapGraceSeconds: 30, reservationUnknownSeconds: 45 });
+  });
+  it.each(['INCIDENT_STATION_OFFLINE_SECONDS', 'INCIDENT_SESSION_STALE_SECONDS', 'INCIDENT_SEQUENCE_GAP_GRACE_SECONDS', 'INCIDENT_RESERVATION_UNKNOWN_SECONDS'])(
+    'rejects a zero or non-numeric %s',
+    (key) => {
+      expect(() => loadConfig({ ...base, [key]: '0' })).toThrow(key);
+      expect(() => loadConfig({ ...base, [key]: 'soon' })).toThrow(key);
+    },
+  );
+});

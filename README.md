@@ -45,8 +45,14 @@ capability probe on the current connection and the driver's RFID gets the group 
 `ReservationCtrlr.NonEvseSpecific`. A started session consumes the driver's reservation, operators can cancel
 (`POST /api/v1/reservations/:id/cancel`), and the Coordinator's sweep closes expired reservations. Phase 5 is built; ADR 0009
 stays Proposed and real-station use waits for its open protocol items. Offline RFID authorization lists and
-Driver API authentication are deferred. Phases 6 and later are **not built yet**. See ADR 0001, ADR 0006, ADR 0007,
-ADR 0008 and ADR 0009.
+Driver API authentication are deferred.
+Phase 6 (operations) is **in progress**: ADR 0010 is Proposed. The services emit OpenTelemetry traces and metrics (off unless
+`TELEMETRY_ENABLED=true`; `npm run local:up` turns it on and starts a local collector), the Coordinator reports the P0 gauges
+from `GET /internal/operations/summary`, and Control detects operational incidents (offline stations, faults, stale or
+incomplete sessions, indeterminate commands, unknown reservations, conflicting duplicates) that operators list, acknowledge and
+resolve at `/api/v1/incidents`. Reconciliation only detects: it never closes or changes a session. The Terraform alarms and
+dashboard are not built yet. Phases 7 and later are **not built yet**. See ADR 0001, ADR 0006, ADR 0007, ADR 0008, ADR 0009
+and ADR 0010; conventions and catalogue: `docs/OBSERVABILITY.md`.
 
 ## Layout
 

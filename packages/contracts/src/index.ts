@@ -786,3 +786,54 @@ export const OperationsSummarySchema = z.object({
   incidentsOpen: z.array(z.object({ type: z.string(), severity: z.string(), count: z.number().int() })),
 });
 export type OperationsSummaryView = z.infer<typeof OperationsSummarySchema>;
+
+// ---------- Operational incidents (ADR 0010 D8) ----------
+
+/** Kept equal to `INCIDENT_TYPES` in `@csms/domain-incidents` (checked by a test in apps/charging-control). */
+export const IncidentTypeSchema = z.enum([
+  'StationOffline',
+  'StationFaulted',
+  'SessionStale',
+  'SessionIncomplete',
+  'CommandIndeterminate',
+  'ReservationUnknown',
+  'InboxConflict',
+]);
+export type IncidentTypeName = z.infer<typeof IncidentTypeSchema>;
+export const IncidentSeveritySchema = z.enum(['warning', 'critical']);
+export const IncidentStateSchema = z.enum(['Open', 'Acknowledged', 'Resolved']);
+
+export const IncidentViewSchema = z.object({
+  id: z.string().uuid(),
+  type: IncidentTypeSchema,
+  severity: IncidentSeveritySchema,
+  subject: z.string(),
+  stationId: z.string().nullable(),
+  state: IncidentStateSchema,
+  summary: z.string(),
+  /** Ids, counters and timestamps. Never a raw RFID tag or group token. */
+  details: z.record(z.string(), z.union([z.string(), z.number(), z.boolean(), z.null()])),
+  detectedAt: z.string(),
+  lastSeenAt: z.string(),
+  acknowledgedAt: z.string().nullable(),
+  acknowledgedBy: z.string().nullable(),
+  resolvedAt: z.string().nullable(),
+  /** `system` when a detector resolved it because the condition stopped holding. */
+  resolvedBy: z.string().nullable(),
+  resolution: z.string().nullable(),
+});
+export type IncidentView = z.infer<typeof IncidentViewSchema>;
+
+export const IncidentListView = z.object({ items: z.array(IncidentViewSchema), nextBefore: z.string().nullable() });
+export type IncidentListViewType = z.infer<typeof IncidentListView>;
+
+/** Who did it. The operator API has one shared token, so this names a person for the audit trail but does not prove it. */
+const ActorSchema = z.string().regex(/^[A-Za-z0-9._@-]{1,64}$/, 'actor: 1 to 64 characters of letters, digits and . _ @ -');
+export const AcknowledgeIncidentRequestSchema = z.object({ actor: ActorSchema.optional() }).strict();
+export const ResolveIncidentRequestSchema = z.object({ actor: ActorSchema.optional(), reason: z.string().trim().min(1).max(500) }).strict();
+export type AcknowledgeIncidentRequest = z.infer<typeof AcknowledgeIncidentRequestSchema>;
+export type ResolveIncidentRequest = z.infer<typeof ResolveIncidentRequestSchema>;
+
+/** Control's answer to POST /internal/operations/reconcile. */
+export const ReconcileResultSchema = z.record(IncidentTypeSchema, z.object({ detected: z.number().int(), opened: z.number().int(), resolved: z.number().int() }));
+export type ReconcileResultView = z.infer<typeof ReconcileResultSchema>;

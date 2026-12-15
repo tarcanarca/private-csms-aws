@@ -40,3 +40,12 @@ describe('loadConfig', () => {
     expect(loadConfig({ ...base, OUTBOX_SEND_TIMEOUT_MS: '7999' }).outboxSendTimeoutMs).toBe(7999);
   });
 });
+
+describe('reconcile interval', () => {
+  it('defaults to 60 s and can be changed', () => {
+    const env = { COORDINATOR_DATABASE_URL: 'postgres://x', CONTROL_BASE_URL: 'http://c', INTERNAL_API_TOKEN: 't', COMMAND_QUEUE_URL: 'http://q', AWS_REGION: 'eu-north-1', REDIS_URL: 'redis://r' };
+    expect(loadConfig(env).reconcileIntervalMs).toBe(60_000);
+    expect(loadConfig({ ...env, RECONCILE_INTERVAL_MS: '5000' }).reconcileIntervalMs).toBe(5_000);
+    expect(() => loadConfig({ ...env, RECONCILE_INTERVAL_MS: '0' })).toThrow('RECONCILE_INTERVAL_MS');
+  });
+});

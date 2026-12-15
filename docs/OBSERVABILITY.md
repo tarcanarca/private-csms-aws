@@ -23,6 +23,11 @@ Telemetry is off unless `TELEMETRY_ENABLED=true`. `npm run local:up` sets it and
 | `TELEMETRY_HEARTBEAT_SAMPLE_RATIO` | `0.05` | the same for root spans named `ocpp.call Heartbeat` |
 | `TELEMETRY_METRIC_INTERVAL_MS` | `60000` | metric export interval (minimum 1000) |
 | `SUMMARY_INTERVAL_MS` | `30000` | Coordinator only: how often the operational summary is read for the gauges |
+| `RECONCILE_INTERVAL_MS` | `60000` | Coordinator only: how often Control's incident detectors run |
+| `INCIDENT_STATION_OFFLINE_SECONDS` | `900` | Control: no sign of life for this long opens `StationOffline` |
+| `INCIDENT_SESSION_STALE_SECONDS` | `21600` | Control: an active session with no event for this long opens `SessionStale` |
+| `INCIDENT_SEQUENCE_GAP_GRACE_SECONDS` | `600` | Control: a stored `Ended` behind a missing seqNo is given this long to be filled before `SessionIncomplete` |
+| `INCIDENT_RESERVATION_UNKNOWN_SECONDS` | `900` | Control: a reservation whose charger status stays `Unknown` this long opens `ReservationUnknown` |
 
 ## 2. Traces
 
@@ -64,17 +69,19 @@ Label values are fixed words. `messageType` is a supported OCPP action or `Unsup
 | `csms.http.server.duration` | histogram, ms | route, result (`2xx`, `3xx`, `4xx`, `5xx`) | Control (any Fastify service using `instrumentHttpServer`) | Request latency by route. Health checks are excluded | Built |
 | `csms.db.pool.active`, `csms.db.pool.waiting` | gauge | none | Control, Coordinator | Pool pressure: connections checked out, requests queued | Built |
 | `csms.lock.station.wait` | histogram, ms | none | Control | Time `lockStation()` took, including waiting for the row lock (L1) | Built |
-| `csms.lock.optimistic.conflicts` | counter | type (`access`, `command`, `reservation`) | Control | An optimistic update found a newer row version (L2). Not every conflict is retried | Built |
+| `csms.lock.optimistic.conflicts` | counter | type (`access`, `command`, `reservation`, `incident`) | Control | An optimistic update found a newer row version (L2). Not every conflict is retried | Built |
 | `csms.seq_gap.detected` | counter | none | Control | A 2.0.1 TransactionEvent was buffered behind a missing Started or seqNo. Counts events, not gaps | Built |
 | `csms.command.terminal` | counter | state | Control (persistence) | Commands reaching a terminal state, counted where the row changes | Built |
 | `csms.command.dispatch_to_completion` | histogram, s | none | Control (persistence) | Command delivery SLI: time from dispatch to observed completion | Built |
 | `csms.sweep.moved` | counter | category (`expired`, `indeterminate`, `failed`, `reservations_expired`) | Coordinator | What the sweep closed | Built |
-| `csms.loop.last_success_timestamp` | gauge, s | loop (`outbox`, `sweep`, `jobs`, `summary`) | Coordinator | Unix time of the last tick that did not throw. A silent loop is otherwise invisible. Set when the loop starts, so a stuck first tick shows as growing age | Built |
+| `csms.loop.last_success_timestamp` | gauge, s | loop (`outbox`, `sweep`, `jobs`, `summary`, `reconcile`) | Coordinator | Unix time of the last tick that did not throw. A silent loop is otherwise invisible. Set when the loop starts, so a stuck first tick shows as growing age | Built |
 | `csms.outbox.unpublished`, `csms.outbox.oldest_age` | gauge, 1 and s | none | Coordinator, from `GET /internal/operations/summary` | A stuck outbox. Counts `CommandRequested` rows only. Age is 0 when nothing is waiting | Built |
 | `csms.stations.offline` | gauge | none | Coordinator, from the summary | P0: Accepted stations seen before and not within two heartbeat intervals. A station never seen is not counted | Built |
 | `csms.sessions.incomplete` | gauge | none | Coordinator, from the summary | P0: 2.0.1 sessions whose stored `Ended` is not applied | Built |
 | `csms.reservations.pending_unsynced` | gauge | none | Coordinator, from the summary | P0: reservations the charger has not confirmed or cancelled | Built |
-| `csms.incidents.open` | gauge | type, severity | Coordinator, from the summary | P0: open incidents | Planned (task 6); the summary already carries the field, empty until then |
+| `csms.incidents.open` | gauge | type, severity | Coordinator, from the summary | P0: unresolved (Open or Acknowledged) incidents | Built |
+| `csms.incidents.opened` | counter | type, severity | Control | Incidents opened by a detector or by an event | Built |
+| `csms.incidents.resolved` | counter | type, outcome (`system`, `operator`) | Control | Incidents resolved by a detector (the condition cleared) or by an operator | Built |
 
 The Coordinator's gauges come from one summary read every `SUMMARY_INTERVAL_MS` (default 30000). If the read keeps failing, the gauges stop reporting after three intervals instead of repeating a stale value, and the "missing data" alarm (task 9) fires.
 
@@ -94,12 +101,43 @@ JSON, one object per line, `service` on every line. Inside a span the logger add
 | `inbound.rejected` | error | a queue message was refused for good (`reason`: `invalid_envelope`, `refused_by_control`); it goes to the DLQ after `maxReceiveCount` receives | Built |
 | `inbox.payload_conflict` | warn | same idempotency key, different payload | Built |
 | `command.claim_rejected` | warn (info for `not_claimable`, `capability_pending`) | a claim lost to fencing or state; field `reason` | Built |
-| `reconcile.action` | info | every action a detector took (audit) | Planned (task 7) |
-| `incident.opened`, `incident.acknowledged`, `incident.resolved` | info | every incident transition (audit); fields `incidentId`, `type`, `severity`, `actor` | Planned (tasks 7, 8) |
+| `reconcile.completed` | info | a detector run opened or resolved incidents; fields `opened`, `resolved`, `byType`. Nothing is logged for a run that changed nothing | Built |
+| `incident.opened` | info | an incident was opened (audit); fields `incidentId`, `type`, `severity`, `subject`, `stationId`, `actor` (`system`) | Built |
+| `incident.acknowledged`, `incident.resolved` | info | an incident changed state (audit); `actor` is `system` or the name an operator gave, and a resolution carries `reason`. A repeated request that changes nothing logs nothing | Built |
+| `incident.raise_failed` | error | an `InboxConflict` could not be recorded (the 422 answer is not affected) | Built |
 
 ## 5. Incidents
 
-Types, lifecycle, thresholds and deduplication: [ADR 0010 D8 to D10](adr/0010-phase-6-operations.md). Status of the code: not built (tasks 6 to 8).
+Decisions: [ADR 0010 D8 to D10](adr/0010-phase-6-operations.md). An incident is a row in `operation.incident` (migration `0016`). Lifecycle: Open, Acknowledged, Resolved. Resolved is final: a condition that returns opens a new incident. Escalation is manual.
+
+| Type | Severity | Subject | Opened when | Cleared by |
+|---|---|---|---|---|
+| `StationOffline` | warning | station id | an Accepted station was seen before and its last sign of life is older than `INCIDENT_STATION_OFFLINE_SECONDS`. A station never seen is not an outage | a detector, when the station is seen again |
+| `StationFaulted` | warning | `<station>/connector/<n>` (1.6), `<station>/evse/<e>/<c>` (2.0.1) | 1.6: connector status `Faulted` or an `errorCode` other than `NoError`. 2.0.1: connector status `Faulted` only, with no error detail (`NotifyEvent` is not supported) | a detector, when the connector reports a healthy status |
+| `SessionStale` | warning | session id | an Active session had no event for `INCIDENT_SESSION_STALE_SECONDS`. Last activity is the newest of the session row, the newest meter sample (its charger-side time) and, for 2.0.1, the newest stored event. A station with a clock far ahead can hide staleness | a detector, when the session ends or sends something |
+| `SessionIncomplete` | critical | `<station>/<transactionId>` | a 2.0.1 `Ended` is stored but not applied because an earlier seqNo is missing, and it was received more than `INCIDENT_SEQUENCE_GAP_GRACE_SECONDS` ago | a detector, when the gap fills |
+| `CommandIndeterminate` | warning | command id | a command is `Indeterminate` | a detector, if the command leaves that state; otherwise an operator |
+| `ReservationUnknown` | warning | reservation id | the charger status of a reservation is `Unknown` and has been for `INCIDENT_RESERVATION_UNKNOWN_SECONDS` | a detector, when it is no longer `Unknown`; otherwise an operator |
+| `InboxConflict` | critical | idempotency key | an inbound event reused a key with a different payload (answered 422, dead-lettered). Raised where it happens, not by a detector | an operator only |
+
+Rules:
+
+- **One unresolved incident per type and subject**, enforced by a partial unique index. Detecting the same condition again only refreshes `lastSeenAt` and `details`, whatever number of Coordinator or Control replicas run.
+- **A detector resolves** an unresolved incident of its type that no run saw since the current run started, with `resolvedBy: "system"` and `resolution: "condition cleared"`. An acknowledged incident is resolved the same way.
+- **An operator's resolution is final** for one-off subjects (a command, a session, a reservation, a conflict): the detector does not reopen them while the condition holds. It is not final for a station or connector, because a second outage is news.
+- **Reconciliation only detects.** The detectors read facts and write incidents. They never close, infer or change a session, command, reservation or station. `tests/integration/phase6-incidents.test.ts` snapshots those tables before and after a run.
+- **Details** hold ids, counters and timestamps. Never a raw RFID tag, driver group token or text a station sent.
+
+Operator API (operator token). The shared token names no person, so `actor` (1 to 64 characters of letters, digits and `. _ @ -`, default `operator`) is for the audit trail only.
+
+| Request | Meaning |
+|---|---|
+| `GET /api/v1/incidents?state=&type=&severity=&stationId=&limit=&before=` | Newest first. `limit` 1 to 200 (default 50). `before` is the opaque `nextBefore` of the previous page. Unknown values are 400 |
+| `GET /api/v1/incidents/:id` | One incident; 404 if unknown |
+| `POST /api/v1/incidents/:id/acknowledge` body `{ actor? }` | Open to Acknowledged. Repeating it changes nothing (200). A resolved incident is 409 `incident_resolved` |
+| `POST /api/v1/incidents/:id/resolve` body `{ reason, actor? }` | To Resolved. `reason` is 1 to 500 characters. Repeating it changes nothing: the first reason stands |
+
+Internal: `POST /internal/operations/reconcile` runs the detectors once (the Coordinator calls it every `RECONCILE_INTERVAL_MS`). Resolving by hand a condition that still holds (an offline station) is followed by a new incident at the next run; acknowledge it to say "known".
 
 ## 6. Rules for changing telemetry
 
