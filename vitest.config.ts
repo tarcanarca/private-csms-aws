@@ -11,6 +11,7 @@ const alias = {
   '@csms/domain-sessions': src('./packages/domain/sessions/src/index.ts'),
   '@csms/domain-stations': src('./packages/domain/stations/src/index.ts'),
   '@csms/messaging': src('./packages/messaging/src/index.ts'),
+  '@csms/observability/testing': src('./packages/observability/src/testing.ts'),
   '@csms/observability': src('./packages/observability/src/index.ts'),
   '@csms/ocpp-1.6': src('./packages/ocpp-1.6/src/index.ts'),
   '@csms/ocpp-2.0.1': src('./packages/ocpp-2.0.1/src/index.ts'),

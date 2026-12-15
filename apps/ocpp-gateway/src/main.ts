@@ -1,3 +1,4 @@
+import { telemetry } from './telemetry.js';
 import { createSqsClient, SqsInboundPublisher } from '@csms/messaging';
 import { createLogger } from '@csms/observability';
 import { ReservationCapabilityProbe } from './capability-probe.js';
@@ -55,6 +56,7 @@ logger.info({ port }, 'gateway listening');
 async function shutdown(signal: string): Promise<void> {
   logger.info({ signal }, 'draining');
   await server.stop();
+  await telemetry.shutdown();
   process.exit(0);
 }
 process.on('SIGTERM', () => void shutdown('SIGTERM'));

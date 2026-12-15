@@ -1,0 +1,21 @@
+# Local collector exporters (ADR 0010). Loaded after infrastructure/config/otel-collector.yaml.
+#
+# Parity exception (rule E1): AWS uses the awsxray and awsemf exporters, which need AWS credentials and an X-Ray / CloudWatch
+# endpoint. Locally the `debug` exporter prints spans and metrics to the container log (`docker compose logs otel-collector`).
+# Receivers, processors and the pipeline shape are the shared ones.
+exporters:
+  debug:
+    verbosity: detailed
+service:
+  telemetry:
+    metrics:
+      level: none
+  pipelines:
+    traces:
+      receivers: [otlp]
+      processors: [memory_limiter, batch]
+      exporters: [debug]
+    metrics:
+      receivers: [otlp]
+      processors: [memory_limiter, batch]
+      exporters: [debug]

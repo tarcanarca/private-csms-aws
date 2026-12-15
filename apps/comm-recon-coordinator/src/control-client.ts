@@ -1,3 +1,4 @@
+import { routeSpanName, tracedFetch } from '@csms/observability';
 import { InternalCommandViewSchema, SweepResultSchema, type InternalCommandView, type SweepResult } from '@csms/contracts';
 export interface ControlClient {
   /** The command, or null on 404. Throws on any other failure (network, timeout, non-2xx, bad body). */
@@ -11,7 +12,7 @@ export class HttpControlClient implements ControlClient {
     private readonly timeoutMs: number,
   ) {}
   async getCommand(id: string): Promise<InternalCommandView | null> {
-    const res = await fetch(new URL(`/internal/commands/${encodeURIComponent(id)}`, this.baseUrl), {
+    const res = await tracedFetch(routeSpanName('GET', '/internal/commands/:id'), new URL(`/internal/commands/${encodeURIComponent(id)}`, this.baseUrl), {
       headers: { authorization: `Bearer ${this.token}` },
       signal: AbortSignal.timeout(this.timeoutMs),
     });
@@ -27,7 +28,7 @@ export class HttpControlClient implements ControlClient {
   }
   async sweep(): Promise<SweepResult> {
     // No body and no content-type: Control accepts that (and an empty JSON body).
-    const res = await fetch(new URL('/internal/commands/sweep', this.baseUrl), {
+    const res = await tracedFetch(routeSpanName('POST', '/internal/commands/sweep'), new URL('/internal/commands/sweep', this.baseUrl), {
       method: 'POST',
       headers: { authorization: `Bearer ${this.token}` },
       signal: AbortSignal.timeout(this.timeoutMs),

@@ -1,0 +1,5 @@
+{
+  "$comment": "Collector image shared by the ECS sidecar (Terraform, environments/dev) and docker-compose.yml. Environment parity rule E1. Enforced by tests/parity/otel-collector.test.ts.",
+  "dockerImage": "public.ecr.aws/aws-observability/aws-otel-collector:v0.51.0",
+  "otlpHttpPort": 4318
+}

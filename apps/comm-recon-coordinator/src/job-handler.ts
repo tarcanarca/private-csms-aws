@@ -1,5 +1,5 @@
-import type { HandleResult, MessageMeta, Lease, WakeupMessage } from '@csms/messaging';
-import type { Logger } from '@csms/observability';
+import { traceWakeupFields, type HandleResult, type MessageMeta, type Lease, type WakeupMessage } from '@csms/messaging';
+import { SpanKind, withSpan, type Logger } from '@csms/observability';
 import type { ControlClient } from './control-client.js';
 import { CommandWorkMessageSchema } from './outbox-publisher.js';
 const NO_LISTENER_WARN_MS = 60_000;
@@ -61,7 +61,12 @@ export function createJobHandler(deps: JobHandlerDeps) {
     }
     if (!lease) return 'ack';
     try {
-      const receivers = await wakeups.publish(lease.gatewayInstanceId, { stationId: command.stationId, commandId: command.id });
+      // The wakeup carries the trace, so the gateway's claim and send join the request's trace (ADR 0010).
+      const receivers = await withSpan(
+        'command.wakeup publish',
+        { kind: SpanKind.PRODUCER, attributes: { 'csms.station_id': command.stationId, 'csms.command_id': command.id } },
+        () => wakeups.publish(lease.gatewayInstanceId, { stationId: command.stationId, commandId: command.id, ...traceWakeupFields() }),
+      );
       if (receivers === 0) {
         // The lease names a gateway whose wakeup channel has no subscriber: the wakeup went nowhere. Still retry.
         const t = now();

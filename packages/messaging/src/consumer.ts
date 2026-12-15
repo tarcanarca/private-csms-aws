@@ -6,7 +6,8 @@ import {
   type Message,
   type SQSClient,
 } from '@aws-sdk/client-sqs';
-import type { Logger } from '@csms/observability';
+import { SpanKind, markSpanError, withSpan, type Logger } from '@csms/observability';
+import { TRACE_ATTRIBUTE_NAMES, contextFromMessageAttributes } from './trace.js';
 
 /**
  * What to do with a message after handling it:
@@ -103,6 +104,7 @@ export class QueueConsumer {
             MaxNumberOfMessages: Math.min(this.o.batchSize, free),
             WaitTimeSeconds: this.o.waitTimeSeconds,
             MessageSystemAttributeNames: ['ApproximateReceiveCount'],
+            MessageAttributeNames: [...TRACE_ATTRIBUTE_NAMES],
           }),
         );
         messages = res.Messages ?? [];
@@ -142,7 +144,22 @@ export class QueueConsumer {
     const meta: MessageMeta = { messageId: m.MessageId ?? '', receiveCount };
     let result: HandleResult;
     try {
-      result = await this.handler(m.Body ?? '', meta);
+      // Continue the sender's trace. Handler logs carry its traceId and correlationId (logger mixin).
+      result = await withSpan(
+        'sqs.process',
+        {
+          kind: SpanKind.CONSUMER,
+          parent: contextFromMessageAttributes(m.MessageAttributes),
+          attributes: { 'messaging.system': 'aws_sqs', 'messaging.operation.type': 'process', 'messaging.message.id': meta.messageId, 'csms.receive_count': receiveCount },
+        },
+        async (span) => {
+          const r = await this.handler(m.Body ?? '', meta);
+          span.setAttribute('csms.handle_result', r);
+          // `retry` is routine (the job handler retries on purpose while it waits for a claim); only `reject` is a failure.
+          if (r === 'reject') markSpanError(span, 'message rejected');
+          return r;
+        },
+      );
     } catch (err) {
       this.logger.error({ ...meta, err }, 'handler threw; will retry');
       result = 'retry';

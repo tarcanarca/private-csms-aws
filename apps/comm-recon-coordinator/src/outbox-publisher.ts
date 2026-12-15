@@ -1,6 +1,7 @@
 import { SendMessageBatchCommand, type SQSClient } from '@aws-sdk/client-sqs';
 import { CommandTypeSchema, StationIdSchema } from '@csms/contracts';
-import type { Logger } from '@csms/observability';
+import { SpanKind, contextFromTraceparent, markSpanError, startSpan, type Logger, type Span } from '@csms/observability';
+import { traceMessageAttributes } from '@csms/messaging';
 import { withTransaction, type Pool } from '@csms/persistence';
 import { z } from 'zod';
 import { LoopRunner, type LoopTickResult } from './loop.js';
@@ -19,6 +20,11 @@ export const POISON_CAP = 1_000;
 const NO_PROGRESS_LOG_MS = 60_000;
 function errorMessage(e: unknown): string {
   return e instanceof Error ? e.message : String(e);
+}
+function endRowSpan(span: Span, published: boolean): void {
+  span.setAttribute('csms.published', published);
+  if (!published) markSpanError(span, 'not published; the row stays in the outbox');
+  span.end();
 }
 /** SQS limit for SendMessageBatch. */
 export const SQS_BATCH_LIMIT = 10;
@@ -96,15 +102,15 @@ export class OutboxPublisher {
   }
   async runOnce(): Promise<OutboxRunResult> {
     return withTransaction(this.pool, async (tx) => {
-      const { rows } = await tx.query<{ id: string; payload: unknown }>(
-        `SELECT id, payload FROM messaging.outbox_event
+      const { rows } = await tx.query<{ id: string; payload: unknown; traceparent: string | null }>(
+        `SELECT id, payload, traceparent FROM messaging.outbox_event
           WHERE event_type = 'CommandRequested' AND published_at IS NULL AND id <> ALL($2::uuid[])
           ORDER BY created_at, id
           LIMIT $1
           FOR UPDATE SKIP LOCKED`,
         [this.opts.batch, [...this.poison]],
       );
-      const sendable: Array<{ id: string; body: string }> = [];
+      const sendable: Array<{ id: string; body: string; attrs: ReturnType<typeof traceMessageAttributes>; span: Span }> = [];
       let skipped = 0;
       for (const row of rows) {
         const parsed = CommandWorkMessageSchema.safeParse(row.payload);
@@ -117,7 +123,14 @@ export class OutboxPublisher {
           }
           continue;
         }
-        sendable.push({ id: row.id, body: JSON.stringify(parsed.data) });
+        // One PRODUCER span per row, a child of the request that created the command (the stored traceparent), so
+        // request, publish, job and claim are one trace. The span is ended below with the row's result.
+        const { span, ctx } = startSpan('outbox.publish CommandRequested', {
+          kind: SpanKind.PRODUCER,
+          parent: contextFromTraceparent(row.traceparent),
+          attributes: { 'messaging.system': 'aws_sqs', 'messaging.operation.type': 'publish', 'csms.outbox_id': row.id, 'csms.command_id': parsed.data.commandId },
+        });
+        sendable.push({ id: row.id, body: JSON.stringify(parsed.data), attrs: traceMessageAttributes(ctx), span });
       }
       const publishedIds: string[] = [];
       let failed = 0;
@@ -130,7 +143,7 @@ export class OutboxPublisher {
           this.sqs.send(
             new SendMessageBatchCommand({
               QueueUrl: this.queueUrl,
-              Entries: chunk.map((e) => ({ Id: e.id, MessageBody: e.body })),
+              Entries: chunk.map((e) => ({ Id: e.id, MessageBody: e.body, MessageAttributes: e.attrs })),
             }),
             { abortSignal: AbortSignal.timeout(this.opts.sendTimeoutMs) },
           ),
@@ -141,6 +154,7 @@ export class OutboxPublisher {
         if (result.status === 'rejected') {
           // Whole call failed (timeout, network, throttling): this chunk stays unpublished; other chunks are unaffected.
           failed += chunk.length;
+          for (const e of chunk) endRowSpan(e.span, false);
           this.logger.warn({ err: errorMessage(result.reason) }, 'SendMessageBatch failed; its rows stay unpublished');
           return;
         }
@@ -149,6 +163,7 @@ export class OutboxPublisher {
         for (const e of chunk) {
           if (ok.has(e.id)) publishedIds.push(e.id);
           else failed++;
+          endRowSpan(e.span, ok.has(e.id));
         }
         if ((res.Failed?.length ?? 0) > 0) {
           this.logger.warn({ failed: res.Failed?.map((f) => ({ id: f.Id, code: f.Code })) }, 'SendMessageBatch reported failed entries');

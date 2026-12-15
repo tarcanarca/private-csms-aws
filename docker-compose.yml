@@ -1,4 +1,5 @@
-# Local development dependencies only. PostgreSQL, ElasticMQ as the local SQS emulator (Phase 2), and Redis (Phase 4).
+# Local development dependencies only. PostgreSQL, ElasticMQ as the local SQS emulator (Phase 2), Redis (Phase 4) and the
+# OpenTelemetry collector (Phase 6).
 services:
   postgres:
     image: postgres:16-alpine
@@ -40,3 +41,15 @@ services:
       interval: 2s
       timeout: 3s
       retries: 30
+  otel-collector:
+    # The same collector as the ECS sidecar in AWS (ADR 0010). Shared receivers and processors come from
+    # infrastructure/config/otel-collector.yaml; the local file only swaps the exporters for `debug` (parity exception,
+    # see that file). Image tag must match infrastructure/config/otel-collector.json; tests/parity/otel-collector.test.ts checks it.
+    # Not part of `npm run db:up`: tests do not need it. `npm run local:up` starts it.
+    image: public.ecr.aws/aws-observability/aws-otel-collector:v0.51.0
+    command: ["--config=/etc/otel/shared.yaml", "--config=/etc/otel/local.yaml"]
+    volumes:
+      - ./infrastructure/config/otel-collector.yaml:/etc/otel/shared.yaml:ro
+      - ./infrastructure/local/otel-collector.yaml:/etc/otel/local.yaml:ro
+    ports:
+      - "127.0.0.1:${OTEL_HOST_PORT:-4318}:4318" # OTLP/HTTP

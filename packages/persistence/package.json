@@ -18,6 +18,7 @@
     "@csms/domain-access": "*",
     "@csms/domain-sessions": "*",
     "@csms/domain-commands": "*",
-    "@csms/domain-reservations": "*"
+    "@csms/domain-reservations": "*",
+    "@csms/observability": "*"
   }
 }

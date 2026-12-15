@@ -1,6 +1,6 @@
 import { InboundEventEnvelopeSchema } from '@csms/contracts';
 import type { HandleResult, MessageMeta } from '@csms/messaging';
-import type { Logger } from '@csms/observability';
+import { routeSpanName, tracedFetch, type Logger } from '@csms/observability';
 
 export interface ControlEventsClient {
   /** Returns the HTTP status, or throws on a network error or timeout. */
@@ -15,7 +15,7 @@ export class HttpControlEventsClient implements ControlEventsClient {
   ) {}
 
   async postEvent(body: unknown): Promise<number> {
-    const res = await fetch(new URL('/internal/ocpp/events', this.baseUrl), {
+    const res = await tracedFetch(routeSpanName('POST', '/internal/ocpp/events'), new URL('/internal/ocpp/events', this.baseUrl), {
       method: 'POST',
       headers: { 'content-type': 'application/json', authorization: `Bearer ${this.token}` },
       body: JSON.stringify(body),
