@@ -7,6 +7,7 @@ import {
   type TagForAuthorization,
 } from '@csms/domain-access';
 import type { Pool, Queryable } from './db.js';
+import { optimisticConflicts } from './telemetry.js';
 
 interface DriverRow {
   id: string;
@@ -67,6 +68,7 @@ async function versionedUpdate<R>(
   );
   if (rows[0]) return rows[0];
   const exists = await q.query(`SELECT 1 FROM ${table} WHERE id = $1`, [id]);
+  if (exists.rowCount) optimisticConflicts.add(1, { type: 'access' });
   throw exists.rowCount ? new VersionConflictError(what) : new NotFoundError(what);
 }
 

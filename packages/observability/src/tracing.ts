@@ -13,6 +13,7 @@ import {
   type Link,
   type Span,
 } from '@opentelemetry/api';
+import { createHistogram } from './metrics.js';
 
 /**
  * Trace and correlation helpers (ADR 0010). Everything here works with the OpenTelemetry API only. With no SDK
@@ -193,7 +194,12 @@ export interface HookRequest {
   routeOptions?: { url?: string | undefined };
 }
 
-const SERVER_SPANS = new WeakMap<object, Span>();
+const SERVER_SPANS = new WeakMap<object, { span: Span; startedAt: number }>();
+
+/** `route` is the route template (or `unmatched`), never the URL; `result` is the status class: 2xx, 3xx, 4xx or 5xx. */
+const serverDuration = createHistogram('csms.http.server.duration', 'Time to answer an HTTP request', 'ms', [
+  5, 10, 25, 50, 100, 250, 500, 1_000, 2_500, 5_000,
+]);
 
 /**
  * Starts a SERVER span for each HTTP request, continuing the caller's trace. The rest of the request runs inside the
@@ -210,13 +216,16 @@ export function instrumentHttpServer(app: HookableApp, options: { ignorePaths?: 
       { kind: SpanKind.SERVER, attributes: { 'http.request.method': req.method, 'url.path': path } },
       parent,
     );
-    SERVER_SPANS.set(req, span);
+    SERVER_SPANS.set(req, { span, startedAt: performance.now() });
     context.with(trace.setSpan(parent, span), () => done());
   });
   app.addHook('onResponse', (req, reply, done) => {
-    const span = SERVER_SPANS.get(req);
-    if (span) {
+    const entry = SERVER_SPANS.get(req);
+    if (entry) {
+      const { span, startedAt } = entry;
       const route = req.routeOptions?.url;
+      // An unknown path (a scanner) has no route template, so it must not become a label value of its own.
+      serverDuration.record(performance.now() - startedAt, { route: route ?? 'unmatched', result: `${Math.floor(reply.statusCode / 100)}xx` });
       if (route) {
         span.updateName(`${req.method} ${route}`);
         span.setAttribute('http.route', route);

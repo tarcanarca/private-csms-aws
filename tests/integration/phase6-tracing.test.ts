@@ -102,7 +102,7 @@ describe('Phase 6: trace propagation (ADR 0010)', () => {
     const root = one('ocpp.call StopTransaction');
     expect(root.parentSpanContext).toBeUndefined();
     expect(root.kind).toBe(SpanKind.SERVER);
-    expect(root.attributes).toMatchObject({ 'ocpp.message_type': 'StopTransaction', 'ocpp.version': '1.6', 'csms.station_id': s.stationId, 'ocpp.reply': 'callresult' });
+    expect(root.attributes).toMatchObject({ 'ocpp.message_type': 'StopTransaction', 'ocpp.version': '1.6', 'csms.station_id': s.stationId, 'ocpp.result': 'accepted' });
 
     const publish = one('sqs.publish inbound');
     const process = one('sqs.process');

@@ -9,6 +9,7 @@ import type {
 import { commandTx } from './command-repository.js';
 import { withTransaction, type Pool, type Queryable } from './db.js';
 import { readCapacityFacts, readReservationCapability } from './station-capability-repository.js';
+import { optimisticConflicts } from './telemetry.js';
 
 interface Row {
   id: string;
@@ -188,6 +189,7 @@ export function reservationTx(q: Queryable): ReservationTx {
           WHERE id = $1 AND row_version = $5`,
         [id, next.lifecycle, next.enforcement, sessionId, expectedRowVersion, now],
       );
+      if (!rowCount) optimisticConflicts.add(1, { type: 'reservation' });
       return (rowCount ?? 0) > 0;
     },
 
@@ -228,6 +230,7 @@ export function reservationTx(q: Queryable): ReservationTx {
           WHERE id = $1 AND row_version = $4`,
         [id, next.lifecycle, next.enforcement, expectedRowVersion, now],
       );
+      if (!rowCount) optimisticConflicts.add(1, { type: 'reservation' });
       return (rowCount ?? 0) > 0;
     },
   };

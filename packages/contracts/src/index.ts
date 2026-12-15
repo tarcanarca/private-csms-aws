@@ -773,3 +773,16 @@ export type ReservationListView = z.infer<typeof ReservationListViewSchema>;
 export const ErrorBodySchema = z.object({
   error: z.object({ code: z.string(), message: z.string() }),
 });
+
+// ---------- Operations summary (ADR 0010 D5) ----------
+
+/** Control -> Coordinator: GET /internal/operations/summary. The counts behind the P0 gauges. */
+export const OperationsSummarySchema = z.object({
+  generatedAt: z.string().datetime(),
+  stations: z.object({ total: z.number().int(), online: z.number().int(), offline: z.number().int(), neverConnected: z.number().int() }),
+  sessions: z.object({ active: z.number().int(), incomplete: z.number().int() }),
+  reservations: z.object({ pendingUnsynced: z.number().int() }),
+  outbox: z.object({ unpublished: z.number().int(), oldestAgeSeconds: z.number().nonnegative().nullable() }),
+  incidentsOpen: z.array(z.object({ type: z.string(), severity: z.string(), count: z.number().int() })),
+});
+export type OperationsSummaryView = z.infer<typeof OperationsSummarySchema>;

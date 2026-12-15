@@ -17,6 +17,9 @@
       "path": "packages/domain/commands"
     },
     {
+      "path": "packages/domain/incidents"
+    },
+    {
       "path": "packages/domain/reservations"
     },
     {

@@ -11,3 +11,5 @@ export * from './command-repository.js';
 export * from './station-capability-repository.js';
 export * from './reservation-repository.js';
 export * from './reservation-outcome.js';
+export { registerPoolMetrics } from './telemetry.js';
+export * from './operations-summary-repository.js';

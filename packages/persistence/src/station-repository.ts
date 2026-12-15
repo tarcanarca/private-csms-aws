@@ -7,6 +7,7 @@ import {
   type StationTx,
 } from '@csms/domain-stations';
 import { withTransaction, type Pool, type Queryable } from './db.js';
+import { stationLockWait } from './telemetry.js';
 
 interface StationRow {
   station_id: string;
@@ -90,10 +91,12 @@ export async function lockStation(
   q: Queryable,
   stationId: string,
 ): Promise<KnownStation | null> {
+  const started = performance.now();
   const { rows } = await q.query<{ station_id: string; registration_status: RegistrationStatus }>(
     'SELECT station_id, registration_status FROM station.station WHERE station_id = $1 FOR UPDATE',
     [stationId],
   );
+  stationLockWait.record(performance.now() - started);
   return rows[0] ? { stationId: rows[0].station_id, registrationStatus: rows[0].registration_status } : null;
 }
 

@@ -146,7 +146,8 @@ export class CommandDelivery {
         ocppMessageId,
       });
       if (claim.kind !== 'claimed') {
-        log.info({ reason: claim.kind }, 'command not claimed; nothing sent');
+        // A fenced claim means another connection owns the station now: worth a warning. The others are routine (a duplicate wakeup).
+        log[claim.kind === 'fenced' ? 'warn' : 'info']({ event: 'command.claim_rejected', reason: claim.kind }, 'command not claimed; nothing sent');
         return { delivered: false, commandId, reason: claim.kind };
       }
       return await this.sendClaimed(connection, claim.command, ocppMessageId, log);

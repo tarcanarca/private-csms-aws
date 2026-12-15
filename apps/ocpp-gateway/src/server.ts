@@ -7,6 +7,7 @@ import { SUBPROTOCOL_16, ErrorCode as ErrorCode16, parseFrame as parseFrame16, s
 import { SUBPROTOCOL_201, ErrorCode as ErrorCode201, parseFrame as parseFrame201, serializeCallError as serializeCallError201 } from '@csms/ocpp-2.0.1';
 import { WebSocketServer, type RawData, type WebSocket } from 'ws';
 import type { GatewayConfig } from './config.js';
+import { connectionsTotal, registerGatewayGauges } from './metrics.js';
 import { ControlUnavailableError, type ControlPort } from './control-client.js';
 import type { InboundPublisher } from '@csms/messaging';
 import type { ConnectivityReporter } from './connectivity-reporter.js';
@@ -103,6 +104,13 @@ const PROTOCOLS: Record<
   },
 };
 
+/** Why a close happened, as a metric label: a fixed, small set. 4000 is our own "superseded" close. */
+export function closeReason(code: number): 'normal' | 'superseded' | 'abnormal' {
+  if (code === CLOSE_SUPERSEDED) return 'superseded';
+  // 1005: the peer closed without a status code, which is how many clients close on purpose.
+  return code === 1000 || code === 1001 || code === 1005 ? 'normal' : 'abnormal';
+}
+
 function reject(socket: Duplex, status: number, reason: string, headers: Record<string, string> = {}): void {
   const lines = [`HTTP/1.1 ${status} ${reason}`, 'Connection: close', 'Content-Length: 0'];
   for (const [k, v] of Object.entries(headers)) lines.push(`${k}: ${v}`);
@@ -172,6 +180,7 @@ export class GatewayServer {
     await new Promise<void>((resolve) => this.http.listen(this.config.port, '0.0.0.0', resolve));
     this.pingTimer = setInterval(() => this.pingAll(), this.config.pingIntervalMs);
     this.pingTimer.unref();
+    registerGatewayGauges(() => this.sockets.size);
     return (this.http.address() as { port: number }).port;
   }
 
@@ -198,26 +207,26 @@ export class GatewayServer {
   }
 
   private async onUpgrade(req: http.IncomingMessage, socket: Duplex, head: Buffer): Promise<void> {
-    if (this.draining) return reject(socket, 503, 'Service Unavailable');
+    if (this.draining) return this.refuse(socket, 'draining', 503, 'Service Unavailable');
 
     const match = /^\/ocpp\/([^/?]+)\/?(?:\?.*)?$/.exec(req.url ?? '');
     const idParse = StationIdSchema.safeParse(match?.[1] ? safeDecode(match[1]) : '');
-    if (!idParse.success) return reject(socket, 404, 'Not Found');
+    if (!idParse.success) return this.refuse(socket, 'bad_station_id', 404, 'Not Found');
     const stationId = idParse.data;
 
     const offered = String(req.headers['sec-websocket-protocol'] ?? '').split(',').map((p) => p.trim());
     const protocol = selectSubprotocol(offered);
     if (protocol === null) {
       this.logger.info({ stationId, offered }, 'rejecting handshake: no supported OCPP subprotocol');
-      return reject(socket, 400, 'Bad Request');
+      return this.refuse(socket, 'no_subprotocol', 400, 'Bad Request');
     }
     if (this.config.requireForwardedHttps && req.headers['x-forwarded-proto'] !== 'https') {
-      return reject(socket, 403, 'Forbidden');
+      return this.refuse(socket, 'insecure_transport', 403, 'Forbidden');
     }
 
     const creds = parseBasic(req.headers.authorization);
     const challenge = { 'WWW-Authenticate': 'Basic realm="ocpp"' };
-    if (!creds || creds.user !== stationId) return reject(socket, 401, 'Unauthorized', challenge);
+    if (!creds || creds.user !== stationId) return this.refuse(socket, 'credentials_missing', 401, 'Unauthorized', challenge);
 
     let ok: boolean;
     try {
@@ -225,11 +234,11 @@ export class GatewayServer {
     } catch (err) {
       if (!(err instanceof ControlUnavailableError)) throw err;
       this.logger.warn({ stationId, err: err.message }, 'handshake auth unavailable');
-      return reject(socket, 503, 'Service Unavailable', { 'Retry-After': '30' });
+      return this.refuse(socket, 'auth_unavailable', 503, 'Service Unavailable', { 'Retry-After': '30' });
     }
     if (!ok) {
       this.logger.info({ stationId }, 'handshake auth failed');
-      return reject(socket, 401, 'Unauthorized', challenge);
+      return this.refuse(socket, 'auth_failed', 401, 'Unauthorized', challenge);
     }
     if (socket.destroyed || this.draining) {
       socket.destroy();
@@ -237,6 +246,12 @@ export class GatewayServer {
     }
 
     this.wss.handleUpgrade(req, socket, head, (ws) => this.onConnection(ws, stationId, protocol));
+  }
+
+  /** A handshake that was refused. Counted by reason, never by station. */
+  private refuse(socket: Duplex, reason: string, status: number, text: string, headers: Record<string, string> = {}): void {
+    connectionsTotal.add(1, { outcome: 'rejected', reason });
+    reject(socket, status, text, headers);
   }
 
   private onConnection(ws: WebSocket, stationId: string, protocol: Subprotocol): void {
@@ -250,7 +265,9 @@ export class GatewayServer {
     const connection = new Connection(connectionId, protocol, ws);
     this.connections.set(stationId, connection);
     previous?.close(CLOSE_SUPERSEDED, 'Superseded by a newer connection');
-    log.info('station connected');
+    const ocppVersion = protocol === SUBPROTOCOL_16 ? '1.6' : '2.0.1';
+    connectionsTotal.add(1, { outcome: 'connected', ocppVersion });
+    log.info({ event: 'gateway.connected' }, 'station connected');
     if (this.lifecycle) {
       this.lifecycle.onConnected({
         stationId,
@@ -323,7 +340,8 @@ export class GatewayServer {
       if (this.sockets.get(stationId) === ws) this.sockets.delete(stationId);
       if (this.connections.get(stationId) === connection) this.connections.delete(stationId);
       connection.pendingCalls.failAll('connection_lost');
-      log.info({ code }, 'station disconnected');
+      connectionsTotal.add(1, { outcome: 'disconnected', ocppVersion, reason: closeReason(code) });
+      log.info({ event: 'gateway.disconnected', code }, 'station disconnected');
       void this.connectivity?.disconnected(stationId, connectionId);
       this.lifecycle?.onClosed(stationId, connectionId);
     });

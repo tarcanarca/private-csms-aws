@@ -44,7 +44,7 @@ The outbox publish span is a **child** of the request's span (the stored `tracep
 
 **D3. The gateway starts the trace.** The root span of a station-initiated call is `ocpp.call <Action>` (kind SERVER). Station ID, connection ID and OCPP message ID are span attributes.
 
-**D4. Metric labels are a closed set.** Allowed: `service`, `messageType`, `ocppVersion`, `result`, `mode`, `outcome`, `category`, `state`, `type`, `severity`, `reason`, `loop`, `queue`. Station, session, transaction, command and token identifiers are never labels (architecture section 10). The helper in `packages/observability` rejects any other label: it throws outside production, and drops the label in production so telemetry cannot break a charging request. The catalogue is in [OBSERVABILITY](../OBSERVABILITY.md).
+**D4. Metric labels are a closed set.** Allowed: `service`, `messageType`, `ocppVersion`, `result`, `mode`, `outcome`, `category`, `state`, `type`, `severity`, `reason`, `loop`, `queue`, `route`. `route` was added with the HTTP duration metric: it is a route template (a few dozen values) or `unmatched`, never a URL. Station, session, transaction, command and token identifiers are never labels (architecture section 10). The helper in `packages/observability` rejects any other label: it throws outside production, and drops the label in production so telemetry cannot break a charging request. The catalogue is in [OBSERVABILITY](../OBSERVABILITY.md).
 
 **D5. Gauges that read the database are emitted by one process.** The Coordinator polls a Control summary endpoint (`GET /internal/operations/summary`) and emits `csms.stations.offline`, `csms.incidents.open` and similar. Several Control replicas would otherwise report the same number several times.
 
