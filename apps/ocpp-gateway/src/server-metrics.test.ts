@@ -83,7 +83,8 @@ describe('gateway connection metrics', () => {
     const first = await open();
     const second = await open();
     await once(first, 'close');
-    expect(await connections({ outcome: 'disconnected', reason: 'superseded' })).toBe(1);
+    // The client sees the close before the server has handled its own close event, so wait for the count.
+    await vi.waitFor(async () => expect(await connections({ outcome: 'disconnected', reason: 'superseded' })).toBe(1));
     second.close();
   });
 });
