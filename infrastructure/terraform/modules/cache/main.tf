@@ -76,4 +76,6 @@ resource "aws_elasticache_replication_group" "this" {
 }
 output "endpoint" { value = aws_elasticache_replication_group.this.primary_endpoint_address }
 output "port" { value = var.port }
+# CloudWatch `CacheClusterId` dimension values (one per node).
+output "member_cluster_ids" { value = aws_elasticache_replication_group.this.member_clusters }
 output "security_group_id" { value = aws_security_group.this.id }

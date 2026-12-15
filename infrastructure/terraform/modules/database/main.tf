@@ -74,6 +74,7 @@ resource "aws_secretsmanager_secret_version" "database_url" {
 }
 
 output "endpoint" { value = aws_db_instance.this.address }
+output "identifier" { value = aws_db_instance.this.identifier }
 output "master_secret_arn" { value = aws_db_instance.this.master_user_secret[0].secret_arn }
 output "database_url_app" { value = local.database_url }
 # Taken from the version resource, not the secret, so consumers (ECS task definitions)

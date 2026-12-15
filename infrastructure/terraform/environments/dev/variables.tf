@@ -63,3 +63,18 @@ variable "ecs_desired_count" {
   type        = number
   default     = 2
 }
+variable "telemetry_enabled" {
+  description = "Run the OpenTelemetry collector sidecar in every ECS task and turn on the application's telemetry (ADR 0010). It takes effect at the next deploy, because CD registers the task definition revisions (ADR 0005). Costs: X-Ray and CloudWatch Logs and metrics, and a larger task (1024 MiB instead of 512)."
+  type        = bool
+  default     = true
+}
+variable "trace_sample_ratio" {
+  description = "Share of root traces recorded. Dev records everything; lower it before volume grows."
+  type        = number
+  default     = 1
+}
+variable "alert_email" {
+  description = "Address subscribed to the alarm topic. null creates the topic without a subscription. The subscriber must confirm the email."
+  type        = string
+  default     = null
+}

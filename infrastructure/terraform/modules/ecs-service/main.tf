@@ -48,6 +48,36 @@ variable "task_role_policy_statements" {
   default = []
 }
 variable "region" { type = string }
+variable "telemetry_enabled" {
+  description = "Run the ADOT collector as a sidecar and turn on the application's OpenTelemetry (ADR 0010). Needs the shared collector config files under infrastructure/config."
+  type        = bool
+  default     = false
+}
+variable "otel_collector_image" {
+  description = "ADOT collector image. Must equal dockerImage in infrastructure/config/otel-collector.json (checked by tests/parity/otel-collector.test.ts)."
+  type        = string
+  default     = null
+}
+variable "otel_shared_config" {
+  description = "Content of infrastructure/config/otel-collector.yaml."
+  type        = string
+  default     = null
+}
+variable "otel_aws_config" {
+  description = "Content of infrastructure/config/otel-collector-aws.yaml."
+  type        = string
+  default     = null
+}
+variable "metric_namespace" {
+  description = "CloudWatch namespace of the metrics the collector writes, one per environment (for example CSMS/dev)."
+  type        = string
+  default     = null
+}
+variable "trace_sample_ratio" {
+  description = "Share of root traces the application records (TELEMETRY_SAMPLE_RATIO). Dev records all."
+  type        = number
+  default     = 1
+}
 variable "log_retention_days" {
   description = "CloudWatch Logs retention for the service log group. Must be a value CloudWatch accepts (e.g. 7, 14, 30, 90)."
   type        = number
@@ -56,6 +86,29 @@ variable "log_retention_days" {
 
 resource "aws_cloudwatch_log_group" "this" {
   name              = "/csms/${var.name}"
+  retention_in_days = var.log_retention_days
+}
+
+locals {
+  telemetry = var.telemetry_enabled
+  # The collector sidecar needs memory of its own (memory_limiter in the shared config is 128 MiB). Fargate accepts 512, 1024
+  # or 2048 MiB with 256 CPU units, so a service that asked for 512 gets 1024 while telemetry is on.
+  task_memory = local.telemetry ? max(var.memory, 1024) : var.memory
+  # The application sends OTLP to the sidecar on localhost (awsvpc tasks share one network namespace).
+  telemetry_environment = local.telemetry ? {
+    TELEMETRY_ENABLED           = "true"
+    OTEL_EXPORTER_OTLP_ENDPOINT = "http://localhost:4318"
+    OTEL_SERVICE_NAME           = var.name
+    TELEMETRY_SAMPLE_RATIO      = tostring(var.trace_sample_ratio)
+  } : {}
+  # Metrics land in a log group of their own (EMF records), separate from the application log.
+  emf_log_group = "/csms/${var.name}/metrics"
+}
+
+# EMF records written by the sidecar. CloudWatch turns them into metrics; the records themselves are only useful for debugging.
+resource "aws_cloudwatch_log_group" "metrics" {
+  count             = local.telemetry ? 1 : 0
+  name              = local.emf_log_group
   retention_in_days = var.log_retention_days
 }
 
@@ -137,35 +190,91 @@ resource "aws_iam_role_policy" "task" {
   policy = data.aws_iam_policy_document.task[0].json
 }
 
+# What the collector sidecar may do with the task role: send traces to X-Ray and write EMF records to this service's metrics log
+# group. Nothing else, and no read access.
+data "aws_iam_policy_document" "telemetry" {
+  count = local.telemetry ? 1 : 0
+  statement {
+    sid       = "XRayWrite"
+    actions   = ["xray:PutTraceSegments", "xray:PutTelemetryRecords", "xray:GetSamplingRules", "xray:GetSamplingTargets", "xray:GetSamplingStatisticSummaries"]
+    resources = ["*"] # X-Ray write actions do not support resource-level permissions
+  }
+  statement {
+    sid       = "EmfLogWrite"
+    actions   = ["logs:CreateLogStream", "logs:PutLogEvents", "logs:DescribeLogStreams"]
+    resources = ["${aws_cloudwatch_log_group.metrics[0].arn}:*"]
+  }
+}
+resource "aws_iam_role_policy" "telemetry" {
+  count  = local.telemetry ? 1 : 0
+  name   = "telemetry"
+  role   = aws_iam_role.task.id
+  policy = data.aws_iam_policy_document.telemetry[0].json
+}
+
 resource "aws_ecs_task_definition" "this" {
+  # A replacement of this resource (a new sidecar, a new memory size) must not deregister the old revision: a service that still
+  # runs an INACTIVE revision cannot start replacement tasks. Terraform reads this flag from the stored state, so it protects every
+  # replacement after the first apply that sets it. The first replacement, which adds the telemetry sidecar, deregisters the
+  # revisions Terraform tracked (26, 28, 17 and 6 in dev on 2026-12-14); the services run CD's revisions (ADR 0005), not those.
+  skip_destroy             = true
   family                   = var.name
   requires_compatibilities = ["FARGATE"]
   network_mode             = "awsvpc"
   cpu                      = var.cpu
-  memory                   = var.memory
+  memory                   = local.task_memory
   execution_role_arn       = aws_iam_role.execution.arn
   task_role_arn            = aws_iam_role.task.arn
   runtime_platform {
     operating_system_family = "LINUX"
     cpu_architecture        = "X86_64"
   }
-  container_definitions = jsonencode([{
-    name         = var.name
-    image        = var.image
-    essential    = true
-    stopTimeout  = var.stop_timeout
-    portMappings = var.container_port == null ? [] : [{ containerPort = var.container_port }]
-    environment  = [for k, v in var.environment : { name = k, value = v }]
-    secrets      = [for k, v in var.secrets : { name = k, valueFrom = v }]
-    logConfiguration = {
-      logDriver = "awslogs"
-      options = {
-        awslogs-group         = aws_cloudwatch_log_group.this.name
-        awslogs-region        = var.region
-        awslogs-stream-prefix = var.name
+  container_definitions = jsonencode(concat(
+    [{
+      name         = var.name
+      image        = var.image
+      essential    = true
+      stopTimeout  = var.stop_timeout
+      portMappings = var.container_port == null ? [] : [{ containerPort = var.container_port }]
+      environment  = [for k, v in merge(var.environment, local.telemetry_environment) : { name = k, value = v }]
+      secrets      = [for k, v in var.secrets : { name = k, valueFrom = v }]
+      logConfiguration = {
+        logDriver = "awslogs"
+        options = {
+          awslogs-group         = aws_cloudwatch_log_group.this.name
+          awslogs-region        = var.region
+          awslogs-stream-prefix = var.name
+        }
       }
-    }
-  }])
+    }],
+    # Not essential: if the collector stops, the service keeps charging. The application's exporters then fail quietly and
+    # telemetry is lost until ECS restarts the sidecar with the task. There is deliberately no dependsOn, so a slow collector
+    # never delays the application.
+    local.telemetry ? [{
+      name      = "otel-collector"
+      image     = var.otel_collector_image
+      essential = false
+      # The two config files are passed in the environment and merged by the collector (shared first, AWS exporters second).
+      command           = ["--config=env:CSMS_OTEL_SHARED_CONFIG", "--config=env:CSMS_OTEL_AWS_CONFIG"]
+      memoryReservation = 128
+      environment = [
+        { name = "CSMS_OTEL_SHARED_CONFIG", value = var.otel_shared_config },
+        { name = "CSMS_OTEL_AWS_CONFIG", value = var.otel_aws_config },
+        { name = "AWS_REGION", value = var.region },
+        { name = "CSMS_METRIC_NAMESPACE", value = var.metric_namespace },
+        { name = "CSMS_EMF_LOG_GROUP", value = local.emf_log_group },
+        { name = "OTEL_SERVICE_NAME", value = var.name },
+      ]
+      logConfiguration = {
+        logDriver = "awslogs"
+        options = {
+          awslogs-group         = aws_cloudwatch_log_group.this.name
+          awslogs-region        = var.region
+          awslogs-stream-prefix = "${var.name}-otel"
+        }
+      }
+    }] : [],
+  ))
 }
 
 resource "aws_ecs_service" "this" {
@@ -206,3 +315,4 @@ output "task_definition_family" { value = aws_ecs_task_definition.this.family }
 output "execution_role_arn" { value = aws_iam_role.execution.arn }
 output "task_role_arn" { value = aws_iam_role.task.arn }
 output "log_group_arn" { value = aws_cloudwatch_log_group.this.arn }
+output "name" { value = aws_ecs_service.this.name }

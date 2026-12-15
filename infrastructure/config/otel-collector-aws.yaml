@@ -1,0 +1,59 @@
+# Collector exporters for AWS (ADR 0010 D1). Loaded after infrastructure/config/otel-collector.yaml by the ADOT sidecar in each
+# ECS task (infrastructure/terraform/modules/ecs-service). Receivers, processors and the pipeline shape are the shared ones;
+# tests/parity/otel-collector.test.ts checks that this file keeps them, so only the exporters differ from the local file.
+#
+# Values come from environment variables that Terraform sets on the sidecar container:
+#   AWS_REGION            region of the CloudWatch and X-Ray endpoints
+#   CSMS_METRIC_NAMESPACE CloudWatch namespace of the metrics, one per environment
+#   CSMS_EMF_LOG_GROUP    log group that receives the Embedded Metric Format records (CloudWatch extracts the metrics from them)
+exporters:
+  # Traces to X-Ray. The task role needs xray:PutTraceSegments and xray:PutTelemetryRecords.
+  awsxray:
+    region: ${env:AWS_REGION}
+    indexed_attributes: [csms.station_id, ocpp.message_type]
+  # Metrics to CloudWatch through EMF log records. Only the dimension sets below are created. Every set lists the dimensions it
+  # needs, and a data point that lacks one of them (for example `category` on an accepted call) simply skips that set.
+  # The alarms and the dashboard in modules/observability use exactly these sets; the parity test compares them.
+  awsemf:
+    region: ${env:AWS_REGION}
+    namespace: ${env:CSMS_METRIC_NAMESPACE}
+    log_group_name: ${env:CSMS_EMF_LOG_GROUP}
+    log_stream_name: ${env:OTEL_SERVICE_NAME}
+    # Adds the resource attributes (service.name) to every data point so they can be used as a dimension.
+    resource_to_telemetry_conversion:
+      enabled: true
+    dimension_rollup_option: NoDimensionRollup
+    metric_declarations:
+      # Totals per service, and the standard breakdown of the call metrics. All other metrics fall under the first rule.
+      - dimensions: [[service.name]]
+        metric_name_selectors: ["^csms\\."]
+      - dimensions: [[result], [result, category], [messageType, result], [messageType]]
+        metric_name_selectors: ["^csms\\.ocpp\\.call\\."]
+      - dimensions: [[outcome], [outcome, reason]]
+        metric_name_selectors: ["^csms\\.gateway\\.connections\\.total$"]
+      - dimensions: [[outcome]]
+        metric_name_selectors: ["^csms\\.inbound\\.outcome$"]
+      - dimensions: [[route, result], [route]]
+        metric_name_selectors: ["^csms\\.http\\.server\\.duration$"]
+      - dimensions: [[loop]]
+        metric_name_selectors: ["^csms\\.loop\\.last_success_timestamp$"]
+      - dimensions: [[category]]
+        metric_name_selectors: ["^csms\\.sweep\\.moved$"]
+      - dimensions: [[state]]
+        metric_name_selectors: ["^csms\\.command\\.terminal$"]
+      - dimensions: [[type, severity]]
+        metric_name_selectors: ["^csms\\.incidents\\.(open|opened)$"]
+      - dimensions: [[type, outcome]]
+        metric_name_selectors: ["^csms\\.incidents\\.resolved$"]
+      - dimensions: [[type]]
+        metric_name_selectors: ["^csms\\.lock\\.optimistic\\.conflicts$"]
+service:
+  pipelines:
+    traces:
+      receivers: [otlp]
+      processors: [memory_limiter, batch]
+      exporters: [awsxray]
+    metrics:
+      receivers: [otlp]
+      processors: [memory_limiter, batch]
+      exporters: [awsemf]

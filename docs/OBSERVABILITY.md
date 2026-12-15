@@ -12,7 +12,7 @@ Conventions and catalogue for telemetry and operational incidents. Decisions and
 | Metrics | OTLP/HTTP to the collector, then CloudWatch (EMF) | collector `debug` exporter |
 | Logs | stdout, `awslogs` driver to `/csms/<service>` | `.local/logs/<service>.log` |
 
-Telemetry is off unless `TELEMETRY_ENABLED=true`. `npm run local:up` sets it and starts the collector. Tests and `npm run dev:*` need no collector.
+Telemetry is off unless `TELEMETRY_ENABLED=true`. `npm run local:up` sets it and starts the collector. Tests and `npm run dev:*` need no collector. In ECS, Terraform sets it on every service together with an ADOT collector sidecar (`telemetry_enabled`, default true in `environments/dev`); that takes effect at the next deploy because CD owns the task definition revisions (ADR 0005). **Status: planned, not applied to `dev`.**
 
 | Variable | Default | Meaning |
 |---|---|---|
@@ -139,9 +139,34 @@ Operator API (operator token). The shared token names no person, so `actor` (1 t
 
 Internal: `POST /internal/operations/reconcile` runs the detectors once (the Coordinator calls it every `RECONCILE_INTERVAL_MS`). Resolving by hand a condition that still holds (an offline station) is followed by a new incident at the next run; acknowledge it to say "known".
 
-## 6. Rules for changing telemetry
+## 6. Alarms and dashboard (Terraform, `modules/observability`)
+
+One SNS topic `csms-<env>-alerts` receives ALARM and OK from every alarm. `alert_email` (Terraform variable, default none) subscribes an address; the recipient must confirm the email. The topic is not encrypted with a customer-managed key, because CloudWatch alarms cannot publish to a topic that uses the AWS-managed key; the messages hold alarm names and numbers.
+
+Thresholds are the author's defaults and have not been tested against load. **Status: planned, not applied to `dev`; no alarm has fired in AWS.**
+
+| Alarm | Fires when | Why |
+|---|---|---|
+| `...-<queue>-dlq-not-empty` (inbound, command) | a message is in the dead-letter queue (1 minute) | A dead-lettered message is a failed event. Runbook: [RUNBOOK-DLQ](RUNBOOK-DLQ.md) |
+| `...-<queue>-queue-oldest-message-age` | the oldest message is over 300 s old, three minutes in a row | A stuck or absent consumer |
+| `...-outbox-oldest-age` | `csms.outbox.oldest_age` over 120 s, three minutes in a row | The outbox publisher is stuck or SQS refuses its messages |
+| `...-coordinator-loop-<loop>-stale` (outbox, sweep, summary, reconcile) | `TIME() - csms.loop.last_success_timestamp` over 300 s for two periods, or no data | A Coordinator loop hangs or keeps failing |
+| `...-operational-metrics-missing` | `csms.outbox.unpublished` reports nothing for five minutes | The Coordinator, Control or the telemetry sidecar is down. The other operational alarms cannot be trusted meanwhile |
+| `...-critical-incidents-open` | an open critical incident (`SessionIncomplete`, `InboxConflict`) for 30 minutes | P0: something that can mean a lost or contradictory record is not being handled |
+| `...-availability-sli` | under 99% of eligible calls got a timely, valid answer in 5 minutes, with at least 20 calls | An early warning for the 99.9% objective. It does not measure the objective |
+| `...-<service>-running-below-desired` | desired minus running tasks is above 0 for 5 minutes (Container Insights) | A crash loop or a failed deployment |
+| `...-<public\|internal>-alb-5xx` | at least 10 5xx answers in 5 minutes | The load balancer or its targets are failing |
+| `...-db-cpu`, `...-db-storage`, `...-db-connections` | CPU over 80%, free storage under 2 GiB, over 60 connections | Database pressure |
+| `...-redis-memory-<n>` | memory over 80% | With `noeviction` a full cache rejects writes (ADR 0008 D2) |
+
+While `dev` is paused (`paused = true`) the alarms that would fire because everything is stopped treat missing data as fine; the other alarms keep their meaning. The dashboard `csms-<env>` has three sections: P0 (offline stations, sessions and reservations needing attention, open incidents by type, outbox, incidents opened and resolved), P1 (availability SLI, calls by result, time to answer, inbound outcomes and age, queues and DLQs, loop heartbeats, commands and sweep, contention, gateway sockets) and P2 (ECS, load balancers, PostgreSQL, Redis).
+
+**How the metric names map to CloudWatch.** The sidecar writes EMF records; the dimension sets that exist are the `metric_declarations` in `infrastructure/config/otel-collector-aws.yaml`. An alarm or widget asking for a dimension set that is not declared would show no data. `tests/parity/otel-collector.test.ts` checks every dimension set used in `modules/observability` against those declarations. It does not check what CloudWatch does with the records: that needs an apply (not done).
+
+## 7. Rules for changing telemetry
 
 1. Add the metric, span or event to this file in the same pull request.
 2. A new metric label needs an ADR, because it changes the cost model. The allowed set is `ALLOWED_METRIC_LABELS` in `packages/observability/src/metrics.ts`.
 3. Per-entity detail goes into logs and span attributes, never into labels.
-4. A change to the collector pipeline is made in `infrastructure/config/otel-collector.yaml` and checked by `tests/parity/otel-collector.test.ts` (rule E1).
+4. A change to the collector pipeline is made in `infrastructure/config/otel-collector.yaml` (shared), `otel-collector-aws.yaml` or `infrastructure/local/otel-collector.yaml` (exporters) and checked by `tests/parity/otel-collector.test.ts` (rule E1).
+5. A new alarm or widget on a service metric needs its dimension set in `otel-collector-aws.yaml` in the same pull request.
